@@ -210,6 +210,7 @@ end
 
 Computes the flow accumulation of a digital elevation model (DEM) `dem` with an optional `closed` mask and a `method` for flow direction.
 Returns the flow accumulation and the flow direction (local drainage direction or ldd).
+The flow accumulation is the upslope contributing area in m² (the square units of `cellsize`), not a number of cells.
 """
 function flowaccumulation(
     dem,
@@ -470,6 +471,9 @@ end
     topographic_wetness_index(dem; method=DInf(), cellsize=cellsize(dem))
 
 Computes the Topographic Wetness Index (TWI) of a digital elevation model (DEM) `dem` with an optional `method` for flow direction and a `cellsize`.
+
+TWI is `log(sca / tan(slope))`, where `sca` is the specific catchment area: the upslope contributing area
+per unit contour width, in m. The contour width is the square root of the cell area.
 """
 function topographic_wetness_index(
     dem;
@@ -477,8 +481,9 @@ function topographic_wetness_index(
     cellsize = cellsize(dem),
 )
     s = slope(dem; cellsize)
-    acc, _ = flowaccumulation(dem; method, cellsize)
-    return @. log(acc / tand(s))
+    sca, _ = flowaccumulation(dem; method, cellsize)
+    sca ./= sqrt.(cellarea.(Ref(dem), eachcell(dem); cellsize))
+    return @. log(sca / tand(s))
 end
 @deprecate TWI topographic_wetness_index
 
@@ -486,11 +491,15 @@ end
     stream_power_index(dem; method=DInf(), cellsize=cellsize(dem))
 
 Computes the Stream Power Index (SPI) of a digital elevation model (DEM) `dem` with an optional `method` for flow direction and a `cellsize`.
+
+SPI is `log(sca * tan(slope))`, where `sca` is the specific catchment area: the upslope contributing area
+per unit contour width, in m. The contour width is the square root of the cell area.
 """
 function stream_power_index(dem; method = DInf(), cellsize = cellsize(dem))
     s = slope(dem; cellsize)
-    acc, _ = flowaccumulation(dem; method, cellsize)
-    return @. log(acc * tand(s))
+    sca, _ = flowaccumulation(dem; method, cellsize)
+    sca ./= sqrt.(cellarea.(Ref(dem), eachcell(dem); cellsize))
+    return @. log(sca * tand(s))
 end
 @deprecate SPI stream_power_index
 
@@ -499,6 +508,7 @@ end
 
 Compute Height Above Nearest Drainage (HAND, [nobreHeightNearestDrainage2011](@cite)) of a digital elevation model (DEM) `dem`
 with an optional `method` for flow direction, a `cellsize`, and a flow accumulation `threshold` for stream definition.
+The `threshold` is an upslope contributing area in m² (the square units of `cellsize`), not a number of cells.
 """
 function height_above_nearest_drainage(
     dem;
@@ -739,11 +749,14 @@ Low values indicate poor drainage (flat areas that accumulate flow from upslope)
 This is useful as a proxy for cold air drainage - cells with high drainage potential
 will shed cold air downslope rather than pooling it.
 
-Based on the relationship between slope and flow accumulation:
-`drainage = sin(slope) / log(1 + accumulation)`
+Based on the relationship between slope and the specific catchment area `sca`:
+`drainage = sin(slope) / log(1 + sca)`
+The specific catchment area is the upslope contributing area per unit contour width, in m.
+The contour width is the square root of the cell area.
 """
 function drainage_potential(dem; method = DInf(), cellsize = cellsize(dem))
     s = slope(dem; cellsize)
-    acc, _ = flowaccumulation(dem; method, cellsize)
-    return @. sind(s) / log1p(acc)
+    sca, _ = flowaccumulation(dem; method, cellsize)
+    sca ./= sqrt.(cellarea.(Ref(dem), eachcell(dem); cellsize))
+    return @. sind(s) / log1p(sca)
 end

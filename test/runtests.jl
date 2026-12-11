@@ -350,6 +350,18 @@ end
             @test size(spi) == size(dem)
         end
 
+        @testset "TWI and SPI use specific catchment area" begin
+            # 5x larger cells: sca grows 5x, tan(slope) shrinks 5x
+            twi1 = topographic_wetness_index(dem; cellsize = (1.0, 1.0))
+            twi5 = topographic_wetness_index(dem; cellsize = (5.0, -5.0))
+            spi1 = stream_power_index(dem; cellsize = (1.0, 1.0))
+            spi5 = stream_power_index(dem; cellsize = (5.0, -5.0))
+            finite = isfinite.(twi1) .& isfinite.(spi1)
+            @test any(finite)
+            @test twi5[finite] ≈ twi1[finite] .+ log(25)
+            @test spi5[finite] ≈ spi1[finite]
+        end
+
         @testset "FlowDirection types and conventions" begin
             # LDD pit
             d = FlowDirection{LDD}(Int8(5))
