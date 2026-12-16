@@ -144,6 +144,23 @@ end
             @test all(isinf, dw[:, (c + 5):end])
             # Consistent with the 8-connected Tomlin result
             @test isapprox(d, t; rtol = 0.1)
+            # The result keeps the array type of the friction, as for Tomlin
+            ga = GeoArray(copy(uniform))
+            GeoArrays.bbox!(ga, (min_x = 0.0, min_y = 0.0, max_x = 2.0n, max_y = 2.0n))
+            g = spread(source, 0.0, ga; method = FastSweeping())
+            @test g isa GeoArray
+            @test typeof(g) == typeof(spread(source, 0.0, ga; method = Tomlin()))
+            @test g.f == ga.f
+            @test parent(g) == d
+            # Costs above `limit` are cut off at `limit`
+            @test spread(
+                source,
+                0.0,
+                uniform;
+                method = FastSweeping(),
+                cellsize = cs,
+                limit = 10.0,
+            ) == min.(d, 10.0)
             # Eikonal.jl has a single grid spacing, so non-square cells are rejected
             @test_throws ArgumentError spread(
                 source,

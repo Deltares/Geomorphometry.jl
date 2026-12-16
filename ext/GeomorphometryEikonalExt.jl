@@ -10,7 +10,7 @@ Total friction distance spread from `points` as described by [Zhao, H (2005)](@c
 Requires square cells, as Eikonal.jl uses a single grid spacing.
 
 # Output
-- `Array{Float64,2}` Total friction distance
+- Total friction distance, an array like `friction` with a floating-point element type
 
 # Arguments
 - `points::Vector{CartesianIndex}` Source cells to spread from
@@ -50,7 +50,9 @@ function Geomorphometry.spread(
         solver.t[I] = initial[I]
     end
     Eikonal.sweep!(solver; nsweeps = fs.iterations, verbose = fs.debug, epsilon = fs.eps)
-    return min.(solver.t[1:n, 1:m], limit)
+    result = similar(friction, float(eltype(friction)))
+    result .= min.(view(solver.t, 1:n, 1:m), limit)
+    return result
 end
 
 end
