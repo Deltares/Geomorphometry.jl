@@ -169,4 +169,34 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             @test isempty(bad)
         end
     end
+
+    @testset "Nearest" begin
+        # Exact nearest drainage cell, also for cells that are not square
+        mask = falses(37, 23)
+        mask[[5, 100, 233, 400, 512, 600, 777, 801]] .= true
+        cs = (2.0, 5.0)
+        nearest = Geomorphometry._nearest_feature(mask, cs)
+        C = CartesianIndices(mask)
+        features = findall(mask)
+        distance(a, b) = hypot((a[1] - b[1]) * cs[1], (a[2] - b[2]) * cs[2])
+        @test all(distance(I, C[nearest[I]]) ≈ minimum(distance(I, F) for F in features) for I in C)
+        @test all(iszero, Geomorphometry._nearest_feature(falses(4, 5), cs))
+        # The sign of the cellsize does not matter
+        flipped = Geomorphometry._nearest_feature(mask, (2.0, -5.0))
+        @test all(distance(I, C[flipped[I]]) ≈ distance(I, C[nearest[I]]) for I in C)
+
+        dem, stream, lateral, interior = rimmed_valley()
+        r = relative_elevation(dem, stream; method = Nearest(), cellsize = unit)
+        @test all(iszero, r[stream])
+        @test r[interior] ≈ lateral[interior]
+        @test eltype(relative_elevation(Float32.(dem), stream; method = Nearest(), cellsize = unit)) ==
+              Float32
+        # Drainage from the threshold
+        acc, _ = flowaccumulation(dem; method = D8(), cellsize = unit)
+        drainage = acc .>= 20
+        r = relative_elevation(dem; method = Nearest(threshold = 20), cellsize = unit)
+        @test any(drainage)
+        @test all(iszero, r[drainage])
+        @test all(isfinite, r)
+    end
 end
