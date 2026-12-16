@@ -388,8 +388,7 @@ end
 Relative elevation as the friction distance ([`spread`](@ref)) from the drainage cells, as
 method for [`relative_elevation`](@ref), with spread `method` [`Tomlin`](@ref),
 [`Eastman`](@ref) or [`FastSweeping`](@ref) [tomlin1983digital](@cite). `FastSweeping` needs
-`import Eikonal` (or `using`) and square cells. `Eastman` needs enough iterations to go around
-the divides, such as `Eastman(iterations = 50)`.
+`import Eikonal` (or `using`) and square cells.
 
 The friction is the tangent of the slope (rise over run) of the depression-filled DEM, so a
 path costs at least the height it climbs, and exactly that along the steepest ascent. Next to

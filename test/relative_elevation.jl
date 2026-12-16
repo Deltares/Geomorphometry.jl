@@ -292,11 +292,11 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         e = relative_elevation(
             dem,
             streams;
-            method = Spread(method = Eastman(iterations = 50)),
+            method = Spread(method = Eastman()),
             cellsize = unit,
         )
         @test isapprox(e[inner], r[inner]; rtol = 0.1)
-        # Eastman with enough iterations and Tomlin both find the exact friction distance
+        # Eastman and Tomlin both find the exact friction distance, after the relaxation
         @test maximum(abs.(e[inner] .- r[inner])) <= 1.0e-9
 
         # The result type follows the DEM
@@ -366,6 +366,16 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         r = relative_elevation(dem; method, cellsize = unit)
         h = relative_elevation(dem; method = HAND(method = D8(), threshold = 50), cellsize = unit)
         @test all(r[27:32, 22] .>= h[27:32, 22] .- 1)
+        # The branches of the mask step diagonally, but they are connected: one link
+        @test allequal(Geomorphometry._spread_setup(method, dem, stream, unit).labels[stream])
+        # Tributaries need the upslope area along the receivers, so the wider networks of
+        # multiple flow directions do not split into many more links than D8.
+        function links(flow)
+            parts = Geomorphometry._spread_setup(Spread(; flow, threshold = 200), wavy, nothing, unit)
+            return length(unique(parts.labels[parts.stream]))
+        end
+        @test links(DInf()) <= 2 * links(D8())
+        @test links(FD8()) <= 2 * links(D8())
 
         # Each cost is that of the cheapest path within the cell's own catchment: a spread from
         # the drainage of each catchment in turn, with the other catchments impassable.
