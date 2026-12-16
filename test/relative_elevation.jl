@@ -45,7 +45,7 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             @test length(order) == length(wavy)
             position = zeros(Int, length(wavy))
             position[order] .= eachindex(order)
-            receivers = Vector{eltype(R)}(undef, 8)
+            receivers = Vector{eltype(R)}(undef, Geomorphometry._MAX_RECEIVERS)
             # Every cell comes after its receivers, and the dominant receiver is the
             # receiver with the largest accumulation.
             function ok(i)
@@ -70,5 +70,52 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         outside = fill(FlowDirection{D8D, UInt8}(0), size(dem))
         outside[1, 1] = FlowDirection{D8D}(CartesianIndex(-1, 0))
         @test_throws ErrorException Geomorphometry._receiver_order(dem, outside, R, L, (1, 1))
+    end
+
+    # V-shaped valley draining to the outlet (1, c), with a high rim around it.
+    function rimmed_valley(; n = 31, m = 21, c = 11)
+        dem = [abs(j - c) + 0.01 * (i - 1) for i in 1:n, j in 1:m]
+        for i in 1:n, j in 1:m
+            onrim = i == 1 || i == n || j == 1 || j == m
+            onrim && !(i == 1 && j == c) && (dem[i, j] += 100)
+        end
+        stream = [j == c for i in 1:n, j in 1:m]
+        lateral = [Float64(abs(j - c)) for i in 1:n, j in 1:m]
+        interior = falses(n, m)
+        interior[2:(end - 1), 2:(end - 1)] .= true
+        return dem, stream, lateral, interior
+    end
+
+    @testset "HAND" begin
+        # Same values as height_above_nearest_drainage, except where flow leaves the grid
+        new = relative_elevation(
+            wavy;
+            method = HAND(method = D8(), threshold = 200, aggregate = Minimum()),
+            cellsize = unit,
+        )
+        old = height_above_nearest_drainage(wavy; method = D8(), threshold = 200, cellsize = unit)
+        defined = isfinite.(new)
+        @test count(defined) > length(wavy) / 2
+        @test new[defined] ≈ old[defined]
+
+        dem, stream, lateral, interior = rimmed_valley()
+        for flow in (D8(), DInf(), FD8()), aggregate in (FlowWeighted(), Minimum())
+            h = relative_elevation(dem, stream; method = HAND(; method = flow, aggregate), cellsize = unit)
+            @test all(iszero, h[stream])
+            @test all(isnan, h[.!interior .& .!stream])  # rim: flow leaves the grid
+            # Within two valley slopes (1% each) of the lateral height
+            @test all(abs.(h[interior] .- lateral[interior]) .<= 0.02 .* lateral[interior] .+ 1e-9)
+        end
+        for flow in (DInf(), FD8())
+            low, mid, high = (
+                relative_elevation(dem, stream; method = HAND(; method = flow, aggregate), cellsize = unit)
+                for aggregate in (Minimum(), FlowWeighted(), Maximum())
+            )
+            @test all(low[interior] .<= mid[interior] .+ 1e-12)
+            @test all(mid[interior] .<= high[interior] .+ 1e-12)
+        end
+        # Drainage from the threshold, and the method as a function
+        method = HAND(method = D8(), threshold = 20)
+        @test isequal(relative_elevation(dem; method, cellsize = unit), method(dem; cellsize = unit))
     end
 end

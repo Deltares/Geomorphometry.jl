@@ -174,3 +174,69 @@ function _receiver_order(dem, flowdirs, R, L, cellsize)
     )
     return queue
 end
+
+"""
+    HAND(; method=DInf(), threshold=1e6, aggregate=FlowWeighted())
+
+Height Above Nearest Drainage [nobreHeightNearestDrainage2011](@cite) as method for
+[`relative_elevation`](@ref). Follows the flow directions of `method` ([`D8`](@ref),
+[`DInf`](@ref) or [`FD8`](@ref)) over the depression-filled DEM from each cell to a drainage
+cell. Drainage cells have an upslope area of at least `threshold` (in m²), unless a drainage
+mask is given.
+
+With multiple flow directions, `aggregate` combines the heights reached via each direction,
+like the statistics of [Tesfa et al. (2011)](@cite tesfaExtractionHydrologicalProximity2011):
+[`FlowWeighted`](@ref), [`Minimum`](@ref) or [`Maximum`](@ref). Cells whose flow leaves the
+grid without reaching drainage are `NaN`.
+"""
+Base.@kwdef struct HAND{M <: FlowDirectionMethod, T <: Real, A <: FlowAggregation} <:
+                   RelativeElevationMethod
+    method::M = DInf()
+    threshold::T = 1.0e6  # a type parameter, so `threshold = 200` works too
+    aggregate::A = FlowWeighted()
+end
+
+function _relative_elevation(m::HAND, dem, drainage, cellsize)
+    acc, flowdirs = flowaccumulation(dem; method = m.method, cellsize)
+    R = eachcell(dem)
+    L = _linearindices(dem)
+    order = _receiver_order(dem, flowdirs, R, L, cellsize)
+    stream = if isnothing(drainage)
+        stream = acc .>= m.threshold
+        # Keep the network connected to the outlet along the dominant receiver.
+        dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
+        for i in Iterators.reverse(order)
+            stream[i] && dominant[i] > 0 && (stream[dominant[i]] = true)
+        end
+        stream
+    else
+        drainage
+    end
+
+    filled = similar(dem, promote_type(Float32, eltype(dem)))
+    _fill_flow_depressions!(filled, order, flowdirs, R, dem, cellsize)
+    output = fill!(similar(filled), NaN)
+    receivers = Vector{eltype(R)}(undef, _MAX_RECEIVERS)
+    values = Vector{eltype(output)}(undef, _MAX_RECEIVERS)
+    weights = Vector{eltype(acc)}(undef, _MAX_RECEIVERS)
+    for i in order
+        isfinite(filled[i]) || continue
+        if stream[i]
+            output[i] = 0
+            continue
+        end
+        k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
+        n = 0
+        for q in 1:k
+            d = L[receivers[q]]
+            value = output[d] + filled[i] - filled[d]
+            isfinite(value) || continue
+            n += 1
+            values[n] = value
+            weights[n] = acc[d]
+        end
+        # No receiver with a height: the flow leaves the grid without reaching drainage.
+        n > 0 && (output[i] = _aggregate(m.aggregate, view(values, 1:n), view(weights, 1:n)))
+    end
+    return output
+end
