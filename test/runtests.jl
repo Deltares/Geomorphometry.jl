@@ -791,4 +791,5 @@ end
         @test Geomorphometry.cellsize(nocrs) == (0.5, 0.5)
         @test first(flowaccumulation(nocrs)) isa Raster
     end
+    include("relative_elevation.jl")
 end
