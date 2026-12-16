@@ -60,10 +60,10 @@ function _relative_elevation end
 
 Relative elevation model (REM): the height of each cell above the drainage network. Without a
 `drainage` mask, the drainage cells are the cells with an upslope area of at least the
-`threshold` (in m²) of `method`; [`HAND`](@ref) extends them downstream so that the network
-is connected. A `drainage` mask is `true` on the drainage cells and must have the axes of
-`dem`. `cellsize` scales the horizontal distances and is derived from `dem` by default.
-Cells that are not connected to the drainage are `NaN`.
+`threshold` (in m²) of `method`; [`HAND`](@ref) and [`Spread`](@ref) extend them downstream
+so that the network is connected. A `drainage` mask is `true` on the drainage cells and must
+have the axes of `dem`. `cellsize` scales the horizontal distances and is derived from `dem`
+by default. Cells that are not connected to the drainage are `NaN`.
 
 Methods:
 - [`HAND`](@ref): height above the drainage reached by following the flow directions.

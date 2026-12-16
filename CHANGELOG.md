@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ## Added
 - Added `geomorphon` to classify each cell of a DEM into one of ten `Landform` classes.
+- Added `relative_elevation` with the methods `HAND`, `Spread` and `Nearest`, built from the existing flow direction (`D8`, `DInf`, `FD8`) and spread (`Tomlin`, `Eastman`, `FastSweeping`) methods. `HAND` combines multiple flow directions with `FlowWeighted`, `Minimum` or `Maximum`; cells whose flow leaves the grid without reaching drainage are `NaN`. `Spread` uses the slope of the filled DEM as friction and does not cross the divides between catchments. `Nearest` uses the nearest drainage cell in a straight line.
 
 ## Fixed
 - `topographic_wetness_index`, `stream_power_index` and `drainage_potential` now use the specific catchment area instead of the flow accumulation. The specific catchment area is the upslope area per unit contour width, in m. The contour width is the square root of the cell area. For cells that are not 1 by 1, the results change.
