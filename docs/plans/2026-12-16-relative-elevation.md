@@ -2,119 +2,27 @@
 
 > **For Claude:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task.
 
-**Goal:** Add `relative_elevation(dem[, drainage]; method)` with the methods `HAND`, `Spread` and `Nearest`, built from the existing method structs, plus the aggregations `FlowWeighted`, `Minimum` and `Maximum`.
+**Goal:** Add `relative_elevation(dem[, drainage]; method)` with the methods `HAND`, `Spread` and `Nearest`, built from the existing method structs, plus the parameterless aggregations `FlowWeighted`, `Minimum` and `Maximum`.
 
-**Architecture:** All new code goes in a new file `src/relative_elevation.jl`, because five open PRs change `src/hydrology.jl`. HAND reads the receivers from the direction field that `flowaccumulation` returns, orders cells so that receivers come first (Kahn), recomputes the flow fractions with the existing `_flowneighbors` / `_fd8weight`, and combines the receivers with an aggregation. `Spread` calls `spread` with a `tan(slope)` friction and a new `elevation` keyword that only lets the spread go uphill. `Nearest` uses an exact Euclidean feature transform. Design: `docs/plans/2026-12-16-relative-elevation-design.md`.
+**Architecture:** All new code goes in a new file `src/relative_elevation.jl`; `src/hydrology.jl` and `src/spread.jl` are not changed (five open PRs touch `hydrology.jl`). Every method calls `flowaccumulation` and only uses its results: receivers are decoded from the direction field, cells are ordered so receivers come first (Kahn), and receivers are weighted by their accumulation. `Spread` builds a friction (tan(slope) of the filled DEM, `Inf` on divides between the catchments of the stream links) and calls `spread` with any spread method. `Nearest` uses an exact Euclidean feature transform. Design: `docs/plans/2026-12-16-relative-elevation-design.md`.
 
-**Tech Stack:** Julia ≥ 1.10, Geomorphometry internals (`flowaccumulation`, `_relativeindices`, `_flowneighbors`, `_dinf_aspects`, `_fd8weight`, `_fill_flow_depressions!`, `spread`, `slope`, `filldepressions`), Test, JuliaFormatter (repo `.JuliaFormatter.toml`).
+**Tech Stack:** Julia ≥ 1.10. Geomorphometry functions used: `flowaccumulation`, `spread`, `slope`, `filldepressions`, and the internals `eachcell`, `neighbors`, `ispit`, `_relativeindices`, `_fill_flow_depressions!`. Test, JuliaFormatter (repo `.JuliaFormatter.toml`).
 
 **Working directory:** `.worktrees/relative-elevation` (branch `feat/relative-elevation`).
 
 **Run the tests:** with the Julia MCP tool, `env_path` = the worktree, code `using Pkg; Pkg.test()`.
-Baseline after the FastSweeping fix (commit `83d70ee`): `Geomorphometry | 283 283`.
+Baseline (commit `83d70ee`): `Geomorphometry | 283 283`.
 
-All code below was run against the package before writing this plan (draft in the session
-scratchpad); the regression test against `height_above_nearest_drainage` gave max |Δ| = 0.
-
----
-
-### Task 1: `elevation` keyword for `spread`
-
-**Files:**
-- Modify: `src/spread.jl` (Tomlin `spread` and `spread!`, Eastman `spread`, the `Vector{CartesianIndex{2}}` dispatcher)
-- Modify: `ext/GeomorphometryEikonalExt.jl`
-- Test: `test/runtests.jl` (inside `@testset "spread"`)
-
-**Step 1: Write the failing test** — append inside `@testset "spread" begin`, after the `FastSweeping` testset:
-
-```julia
-        @testset "elevation" begin
-            z = [1.0 2 3 4 5; 2 3 4 5 6; 1 1 1 1 1; 0 0 9 9 9; 5 5 5 5 5]
-            uphill = spread(points, initial, friction; method = Tomlin(), elevation = z)
-            @test uphill ==
-                  spread(points, initial, friction; method = Eastman(iterations = 20), elevation = z)
-            # Restricting moves can only make costs higher
-            @test all(uphill .>= spread(points, initial, friction; method = Tomlin()))
-            @test_throws ArgumentError spread(
-                points,
-                initial,
-                friction;
-                method = Geomorphometry.FastSweeping(),
-                cellsize = (1, 1),
-                elevation = z,
-            )
-        end
-```
-
-**Step 2: Run the tests.** Expected: errors, `got unsupported keyword argument "elevation"`.
-
-**Step 3: Implement.** In `src/spread.jl`, add before the Tomlin `spread` method:
-
-```julia
-# Whether a spread may move from cell `from` to cell `to`: always, or only when `to` is not
-# lower on the `elevation` surface (cost accumulates uphill from the sources).
-_uphill(::Nothing, from, to) = true
-_uphill(elevation, from, to) = elevation[to] >= elevation[from]
-```
-
-Tomlin `spread`: add keyword `elevation = nothing` after `limit`, and call
-`spread!(pq, mask, result, friction, zone, distances, elevation)`. Change `spread!` to:
-
-```julia
-function spread!(pq, mask, result, friction, zone, distances, elevation = nothing)
-    I = CartesianIndices(pq.index)[dequeue!(pq)]
-    mask[I] = true
-    patch = (I - Δ):(I + Δ)
-
-    # New distance is cell_distance + average friction values
-    for (li, i) in enumerate(patch)
-        i in CartesianIndices(result) || continue
-        mask[i] && continue
-        _uphill(elevation, I, i) || continue
-        nr = muladd(friction[i] + friction[I], distances[li] / 2, result[I])
-        if nr < result[i]  # cells where new distance is lower
-            result[i] = nr
-            zone[i] = zone[I]
-            haskey(pq, Tuple(i)) || enqueue!(pq, Tuple(i), result[i])
-        end
-    end
-end
-```
-
-Eastman `spread`: add keyword `elevation = nothing` after `limit`, and in the inner loop add
-`_uphill(elevation, I, i) || continue` right after `i in CartesianIndices(result) || continue`.
-
-Dispatcher `spread(points::Vector{CartesianIndex{2}}, ...)`: add keyword `elevation = nothing`
-and call `spread(method, points, initial, friction; cellsize, limit, elevation)`.
-
-Document `elevation` in the three docstrings (Tomlin, Eastman, dispatcher):
-`` - `elevation=nothing` When given, only spread to cells that are not lower on this surface, so cost accumulates uphill from the sources. ``
-
-In `ext/GeomorphometryEikonalExt.jl`, add keyword `elevation = nothing` after `limit` and as
-the first statement:
-
-```julia
-    isnothing(elevation) || throw(
-        ArgumentError("FastSweeping does not support `elevation`; use Tomlin() or Eastman() instead."),
-    )
-```
-
-**Step 4: Run the tests.** Expected: all pass, 286 tests.
-
-**Step 5: Commit**
-
-```bash
-git add src/spread.jl ext/GeomorphometryEikonalExt.jl test/runtests.jl
-git commit -m "Add elevation keyword to spread to only accumulate cost uphill."
-```
+All code below was run against the package before writing this plan. The D8 regression test
+against `height_above_nearest_drainage` gave max |Δ| = 0.
 
 ---
 
-### Task 2: Entry point, method type and aggregations
+### Task 1: Entry point, method type and aggregations
 
 **Files:**
 - Create: `src/relative_elevation.jl`
-- Modify: `src/Geomorphometry.jl` (include after `include("geomorphon.jl")`; exports)
+- Modify: `src/Geomorphometry.jl` (include after `include("geomorphon.jl")`; export line)
 - Create: `test/relative_elevation.jl`
 - Modify: `test/runtests.jl` (include before the final `end`)
 
@@ -123,9 +31,10 @@ git commit -m "Add elevation keyword to spread to only accumulate cost uphill."
 ```julia
 @testset "relative elevation" begin
     @testset "aggregations" begin
-        @test FlowWeighted()([1.0, 3.0], [0.25, 0.75]) ≈ 2.5
-        @test Minimum()([1.0, 3.0], [0.25, 0.75]) == 1
-        @test Maximum()([1.0, 3.0], [0.25, 0.75]) == 3
+        values, weights = [1.0, 3.0], [1.0, 3.0]
+        @test Geomorphometry._aggregate(FlowWeighted(), values, weights) ≈ 2.5
+        @test Geomorphometry._aggregate(Minimum(), values, weights) == 1
+        @test Geomorphometry._aggregate(Maximum(), values, weights) == 3
     end
 end
 ```
@@ -150,39 +59,47 @@ Abstract type for the methods of [`relative_elevation`](@ref): [`HAND`](@ref),
 abstract type RelativeElevationMethod end
 
 """
+    FlowAggregation
+
+Abstract type for combining the heights reached via multiple flow directions in
+[`HAND`](@ref): [`FlowWeighted`](@ref), [`Minimum`](@ref) and [`Maximum`](@ref).
+"""
+abstract type FlowAggregation end
+
+"""
     FlowWeighted()
 
-Combine the values reached via multiple flow directions by their mean, weighted by the
-fraction of flow towards each direction. Used by [`HAND`](@ref).
+Combine the heights reached via multiple flow directions by their mean, weighted by the flow
+accumulation (upslope area) of each receiving cell.
 """
-struct FlowWeighted end
-function (::FlowWeighted)(values, fractions)
-    total = zero(eltype(values))
-    weight = zero(eltype(fractions))
-    for (value, fraction) in zip(values, fractions)
-        total += value * fraction
-        weight += fraction
-    end
-    return total / weight
-end
+struct FlowWeighted <: FlowAggregation end
 
 """
     Minimum()
 
-Combine the values reached via multiple flow directions by their minimum: the lowest rise
-above any drainage reached via any direction. Used by [`HAND`](@ref).
+Combine the heights reached via multiple flow directions by their minimum: the lowest rise
+above any drainage reached via any direction.
 """
-struct Minimum end
-(::Minimum)(values, fractions) = minimum(values)
+struct Minimum <: FlowAggregation end
 
 """
     Maximum()
 
-Combine the values reached via multiple flow directions by their maximum. Used by
-[`HAND`](@ref).
+Combine the heights reached via multiple flow directions by their maximum.
 """
-struct Maximum end
-(::Maximum)(values, fractions) = maximum(values)
+struct Maximum <: FlowAggregation end
+
+function _aggregate(::FlowWeighted, values, weights)
+    total = zero(eltype(values))
+    weight = zero(eltype(weights))
+    for (value, w) in zip(values, weights)
+        total += value * w
+        weight += w
+    end
+    return total / weight
+end
+_aggregate(::Minimum, values, weights) = minimum(values)
+_aggregate(::Maximum, values, weights) = maximum(values)
 
 """
     relative_elevation(dem; method=HAND(), cellsize=cellsize(dem))
@@ -194,7 +111,7 @@ of `method`. Cells that are not connected to the drainage are `NaN`.
 
 Methods:
 - [`HAND`](@ref): height above the drainage reached by following the flow directions.
-- [`Spread`](@ref): friction distance from the drainage; by default the height climbed.
+- [`Spread`](@ref): friction distance from the drainage over the slope, not across divides.
 - [`Nearest`](@ref): height above the nearest drainage cell in a straight line.
 
 A method can also be called directly: `HAND()(dem)` equals `relative_elevation(dem; method = HAND())`.
@@ -213,15 +130,10 @@ relative_elevation(
 
 (method::RelativeElevationMethod)(dem, args...; kwargs...) =
     relative_elevation(dem, args...; method, kwargs...)
-
-function _drainage(flow, threshold, dem, cellsize)
-    acc, _ = flowaccumulation(dem; method = flow, cellsize)
-    return acc .>= threshold
-end
 ```
 
-The default `method = HAND()` is only evaluated when `relative_elevation` is called, so it
-may refer to `HAND` before Task 4 defines it.
+The default `method = HAND()` is only evaluated when `relative_elevation` is called, so it may
+refer to `HAND` before Task 3 defines it.
 
 In `src/Geomorphometry.jl` add `include("relative_elevation.jl")` after
 `include("geomorphon.jl")` and the export line
@@ -230,10 +142,10 @@ In `src/Geomorphometry.jl` add `include("relative_elevation.jl")` after
 export relative_elevation, FlowWeighted, Minimum, Maximum
 ```
 
-Tasks 4, 5 and 6 add `HAND`, `Nearest` and `Spread` to this line; exporting them earlier fails
+Tasks 3, 4 and 5 add `HAND`, `Nearest` and `Spread` to this line; exporting them earlier fails
 Aqua's undefined-exports check.
 
-**Step 4: Run the tests.** Expected: pass (Aqua included).
+**Step 4: Run the tests.** Expected: all pass (286).
 
 **Step 5: Commit**
 
@@ -244,7 +156,7 @@ git commit -m "Add relative_elevation entry point and flow aggregations."
 
 ---
 
-### Task 3: Receivers, fractions and order
+### Task 2: Receivers, dominant receiver and order from a direction field
 
 **Files:**
 - Modify: `src/relative_elevation.jl`
@@ -259,45 +171,31 @@ git commit -m "Add relative_elevation entry point and flow aggregations."
     wavy = [50 + 10sin(a) * cos(b / 2) + 0.3a + 0.2b for a in x, b in y]
     unit = (1.0, 1.0)
 
-    @testset "flow fractions" begin
-        for flow in (DInf(), FD8())
-            _, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
-            R = Geomorphometry.eachcell(wavy)
-            aspects = flow isa DInf ? Geomorphometry._dinf_aspects(wavy, unit) : nothing
-            receivers = Vector{eltype(R)}(undef, 8)
-            fractions = zeros(8)
-            valid = true
-            for i in eachindex(wavy)
-                k = Geomorphometry._receivers!(receivers, flowdirs[i], R[i], unit)
-                k == 0 && continue
-                f = Geomorphometry._flowfractions!(
-                    view(fractions, 1:k), flow, wavy, R[i], view(receivers, 1:k), unit, aspects,
-                )
-                valid &= sum(f) ≈ 1 && all(>=(0), f)
-            end
-            @test valid
-        end
-    end
-
-    @testset "receivers come first" begin
+    @testset "receivers from a direction field" begin
         for flow in (D8(), DInf(), FD8())
-            _, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
+            acc, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
             R = Geomorphometry.eachcell(wavy)
             L = Geomorphometry._linearindices(wavy)
             order = Geomorphometry._receiver_order(wavy, flowdirs, R, L, unit)
+            dominant = Geomorphometry._dominant_receivers(flowdirs, acc, R, L, unit)
             @test length(order) == length(wavy)
             position = zeros(Int, length(wavy))
             position[order] .= eachindex(order)
             receivers = Vector{eltype(R)}(undef, 8)
+            # Every cell comes after its receivers, and the dominant receiver is the
+            # receiver with the largest accumulation.
             @test all(eachindex(wavy)) do i
                 k = Geomorphometry._receivers!(receivers, flowdirs[i], R[i], unit)
-                all(q -> position[L[receivers[q]]] < position[i], 1:k)
+                k == 0 && return dominant[i] == 0
+                indices = [L[receivers[q]] for q in 1:k]
+                all(j -> position[j] < position[i], indices) &&
+                    dominant[i] in indices && acc[dominant[i]] == maximum(acc[indices])
             end
         end
     end
 ```
 
-**Step 2: Run the tests.** Expected: `UndefVarError: _receivers!`.
+**Step 2: Run the tests.** Expected: `UndefVarError: _linearindices`.
 
 **Step 3: Implement** — append to `src/relative_elevation.jl`:
 
@@ -307,10 +205,6 @@ function _linearindices(dem)
     L .= LinearIndices(dem)
     return L
 end
-
-# Stand-in for the `visited` array of `_fd8weight`: the receivers are already known.
-struct _NeverVisited end
-Base.getindex(::_NeverVisited, _...) = false
 
 # Store the receivers of `cell` in `receivers` and return their number.
 function _receivers!(receivers, flowdir, cell, cellsize)
@@ -324,37 +218,21 @@ function _receivers!(receivers, flowdir, cell, cellsize)
     return k
 end
 
-# Fraction of the flow from `cell` towards each of its `receivers`, as the flow accumulation
-# of the method divides it.
-_flowfractions!(fractions, ::D8, dem, cell, receivers, cellsize, aspects) =
-    fill!(fractions, 1)
-function _flowfractions!(fractions, ::DInf, dem, cell, receivers, cellsize, aspects)
-    if length(receivers) == 1
-        fractions[1] = 1
-        return fractions
+# Linear index of the receiver with the largest flow accumulation, 0 for outlets.
+function _dominant_receivers(flowdirs, acc, R, L, cellsize)
+    dominant = zeros(Int, length(R))
+    receivers = Vector{eltype(R)}(undef, 8)
+    for i in eachindex(dominant)
+        k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
+        k == 0 && continue
+        best = L[receivers[1]]
+        for q in 2:k
+            j = L[receivers[q]]
+            acc[j] > acc[best] && (best = j)
+        end
+        dominant[i] = best
     end
-    aspect = _dinf_aspect(aspects, dem, cell, cellsize)
-    a, b, aa, bb = _flowneighbors(dem, cell, aspect, cellsize)
-    for (k, receiver) in enumerate(receivers)
-        fractions[k] = receiver == a ? aa : receiver == b ? bb : 0.0
-    end
-    return _normalize!(fractions)
-end
-function _flowfractions!(fractions, fd8::FD8, dem, cell, receivers, cellsize, aspects)
-    for (k, receiver) in enumerate(receivers)
-        fractions[k] = _fd8weight(fd8, dem, cell, receiver, _NeverVisited(), cellsize)
-    end
-    return _normalize!(fractions)
-end
-
-function _normalize!(fractions)
-    total = sum(fractions)
-    if total > 0 && isfinite(total)
-        fractions ./= total
-    else
-        fill!(fractions, 1 / length(fractions))
-    end
-    return fractions
+    return dominant
 end
 
 # Linear indices in an order in which every cell comes after all of its receivers.
@@ -393,22 +271,18 @@ function _receiver_order(dem, flowdirs, R, L, cellsize)
 end
 ```
 
-Note: on matrices, FD8 flow accumulation computes its weights inline with other contour
-lengths than `_fd8weight`; PR #91 addresses the FD8 contours. The fractions here follow
-`_fd8weight`.
-
 **Step 4: Run the tests.** Expected: pass.
 
 **Step 5: Commit**
 
 ```bash
 git add src/relative_elevation.jl test/relative_elevation.jl
-git commit -m "Add receiver order and flow fractions from a direction field."
+git commit -m "Order cells and find dominant receivers from a direction field."
 ```
 
 ---
 
-### Task 4: `HAND`
+### Task 3: `HAND`
 
 **Files:**
 - Modify: `src/relative_elevation.jl`
@@ -418,7 +292,7 @@ git commit -m "Add receiver order and flow fractions from a direction field."
 **Step 1: Write the failing tests** — add inside `@testset "relative elevation"`:
 
 ```julia
-    # V-shaped valley draining to the outlet (1, c); a high rim around it.
+    # V-shaped valley draining to the outlet (1, c), with a high rim around it.
     function rimmed_valley(; n = 31, m = 21, c = 11)
         dem = [abs(j - c) + 0.01 * (i - 1) for i in 1:n, j in 1:m]
         for i in 1:n, j in 1:m
@@ -449,8 +323,8 @@ git commit -m "Add receiver order and flow fractions from a direction field."
             h = relative_elevation(dem, stream; method = HAND(; method = flow, aggregate), cellsize = unit)
             @test all(iszero, h[stream])
             @test all(isnan, h[.!interior .& .!stream])  # rim: flow leaves the grid
-            # Paths reach the stream within 1% of the lateral height (valley slope is 1%)
-            @test all(abs.(h[interior] .- lateral[interior]) .<= 0.011 .* lateral[interior] .+ 1e-9)
+            # Within two valley slopes (1% each) of the lateral height
+            @test all(abs.(h[interior] .- lateral[interior]) .<= 0.02 .* lateral[interior] .+ 1e-9)
         end
         for flow in (DInf(), FD8())
             low, mid, high = (
@@ -466,9 +340,9 @@ git commit -m "Add receiver order and flow fractions from a direction field."
     end
 ```
 
-**Step 2: Run the tests.** Expected: `UndefVarError: HAND` (or no method for `_relative_elevation`).
+**Step 2: Run the tests.** Expected: `UndefVarError: HAND`.
 
-**Step 3: Implement** — add `HAND` to the export line in `src/Geomorphometry.jl` and append to `src/relative_elevation.jl`:
+**Step 3: Implement** — add `HAND` to the export line and append to `src/relative_elevation.jl`:
 
 ```julia
 """
@@ -482,11 +356,11 @@ mask is given.
 
 With multiple flow directions, `aggregate` combines the heights reached via each direction,
 like the statistics of [Tesfa et al. (2011)](@cite tesfaExtractionHydrologicalProximity2011):
-[`FlowWeighted`](@ref), [`Minimum`](@ref), [`Maximum`](@ref), or any function
-`(values, fractions) -> value`. Cells whose flow leaves the grid without reaching drainage are
-`NaN`.
+[`FlowWeighted`](@ref), [`Minimum`](@ref) or [`Maximum`](@ref). Cells whose flow leaves the
+grid without reaching drainage are `NaN`.
 """
-Base.@kwdef struct HAND{M <: FlowDirectionMethod, T <: Real, A} <: RelativeElevationMethod
+Base.@kwdef struct HAND{M <: FlowDirectionMethod, T <: Real, A <: FlowAggregation} <:
+                   RelativeElevationMethod
     method::M = DInf()
     threshold::T = 1.0e6  # a type parameter, so `threshold = 200` works too
     aggregate::A = FlowWeighted()
@@ -497,21 +371,12 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
     R = eachcell(dem)
     L = _linearindices(dem)
     order = _receiver_order(dem, flowdirs, R, L, cellsize)
-    aspects = m.method isa DInf ? _dinf_aspects(dem, cellsize) : nothing
-    receivers = Vector{eltype(R)}(undef, 8)
-    fractions = Vector{Float64}(undef, 8)
-
     stream = if isnothing(drainage)
         stream = acc .>= m.threshold
-        # Keep the network connected to the outlet along the dominant flow direction.
+        # Keep the network connected to the outlet along the dominant receiver.
+        dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
         for i in Iterators.reverse(order)
-            stream[i] || continue
-            k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
-            k == 0 && continue
-            f = _flowfractions!(
-                view(fractions, 1:k), m.method, dem, R[i], view(receivers, 1:k), cellsize, aspects,
-            )
-            stream[L[receivers[argmax(f)]]] = true
+            stream[i] && dominant[i] > 0 && (stream[dominant[i]] = true)
         end
         stream
     else
@@ -521,7 +386,9 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
     filled = similar(dem, promote_type(Float32, eltype(dem)))
     _fill_flow_depressions!(filled, order, flowdirs, R, dem, cellsize)
     output = fill!(similar(filled), NaN)
+    receivers = Vector{eltype(R)}(undef, 8)
     values = Vector{eltype(output)}(undef, 8)
+    weights = Vector{eltype(acc)}(undef, 8)
     for i in order
         isfinite(filled[i]) || continue
         if stream[i]
@@ -529,10 +396,6 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
             continue
         end
         k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
-        k == 0 && continue  # flow leaves the grid without reaching drainage
-        _flowfractions!(
-            view(fractions, 1:k), m.method, dem, R[i], view(receivers, 1:k), cellsize, aspects,
-        )
         n = 0
         for q in 1:k
             d = L[receivers[q]]
@@ -540,9 +403,10 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
             isfinite(value) || continue
             n += 1
             values[n] = value
-            fractions[n] = fractions[q]
+            weights[n] = acc[d]
         end
-        n > 0 && (output[i] = m.aggregate(view(values, 1:n), view(fractions, 1:n)))
+        # No receiver with a height: the flow leaves the grid without reaching drainage.
+        n > 0 && (output[i] = _aggregate(m.aggregate, view(values, 1:n), view(weights, 1:n)))
     end
     return output
 end
@@ -559,7 +423,7 @@ git commit -m "Add HAND relative elevation with aggregation over flow directions
 
 ---
 
-### Task 5: `Nearest`
+### Task 4: `Nearest`
 
 **Files:**
 - Modify: `src/relative_elevation.jl`
@@ -590,7 +454,7 @@ git commit -m "Add HAND relative elevation with aggregation over flow directions
 
 **Step 2: Run the tests.** Expected: `UndefVarError: Nearest`.
 
-**Step 3: Implement** — append to `src/relative_elevation.jl`:
+**Step 3: Implement** — add `Nearest` to the export line and append to `src/relative_elevation.jl`:
 
 ```julia
 """
@@ -609,7 +473,12 @@ Base.@kwdef struct Nearest{F <: FlowDirectionMethod, T <: Real} <: RelativeEleva
 end
 
 function _relative_elevation(m::Nearest, dem::AbstractMatrix, drainage, cellsize)
-    stream = isnothing(drainage) ? _drainage(m.flow, m.threshold, dem, cellsize) : drainage
+    stream = if isnothing(drainage)
+        acc, _ = flowaccumulation(dem; method = m.flow, cellsize)
+        acc .>= m.threshold
+    else
+        drainage
+    end
     nearest = _nearest_feature(stream, cellsize)
     output = similar(dem, promote_type(Float32, eltype(dem)))
     for i in eachindex(output)
@@ -715,7 +584,7 @@ git commit -m "Add Nearest relative elevation with an exact distance transform."
 
 ---
 
-### Task 6: `Spread`
+### Task 5: `Spread`
 
 **Files:**
 - Modify: `src/relative_elevation.jl`
@@ -725,100 +594,99 @@ git commit -m "Add Nearest relative elevation with an exact distance transform."
 **Step 1: Write the failing tests** — add inside `@testset "relative elevation"`:
 
 ```julia
-    @testset "Spread" begin
-        _, stream, lateral, _ = rimmed_valley()
-        valley = [abs(j - 11) + 0.01 * i for i in 1:31, j in 1:21]
-        ones_ = ones(size(valley))
-        # Unit friction, no constraint: the lateral distance to the stream
-        @test relative_elevation(
-            valley,
-            stream;
-            method = Spread(friction = ones_, downhill = false),
-            cellsize = unit,
-        ) ≈ lateral
-        # Default tan(slope) friction: the height climbed, within half a cell of relief
-        s = relative_elevation(valley, stream; method = Spread(), cellsize = unit)
-        inner = falses(size(valley))
-        inner[3:(end - 2), 3:(end - 2)] .= true
-        @test all(iszero, s[stream])
-        @test all(abs.(s[inner] .- lateral[inner]) .<= 0.6)
-
-        # Two valleys with streams at columns 6 (low) and 36 (high), ridge at column 28
+    # Two valleys (floors 0 and 5, ridge of 10 at column 28) sloping 1% to the outlets
+    # (1, 6) and (1, 36), with a high rim elsewhere.
+    function two_valleys(; n = 21)
         profile = [
             j <= 6 ? 6.0 - j : j <= 28 ? 10 * (j - 6) / 22 :
             j <= 36 ? 10 - 5 * (j - 28) / 8 : 5.0 + (j - 36) for j in 1:41
         ]
-        ridge = [profile[j] for i in 1:15, j in 1:41]
-        streams = [j == 6 || j == 36 for i in 1:15, j in 1:41]
-        flat = ones(size(ridge))
-        open = relative_elevation(ridge, streams; method = Spread(friction = flat, downhill = false), cellsize = unit)
-        down = relative_elevation(ridge, streams; method = Spread(friction = flat, downhill = true), cellsize = unit)
-        barrier = [j == 28 for i in 1:15, j in 1:41]
-        walled = relative_elevation(
-            ridge,
-            streams;
-            method = Spread(; friction = flat, downhill = false, barrier),
-            cellsize = unit,
-        )
-        @test all(open[:, 26] .≈ 10)    # reached from the other valley, over the ridge
-        @test all(down[:, 26] .≈ 20)    # water only flows downhill: from its own valley
-        @test all(walled[:, 26] .≈ 20)  # the barrier blocks the ridge
-        @test all(down[:, 30] .≈ 6)
+        dem = [profile[j] + 0.01 * (i - 1) for i in 1:n, j in 1:41]
+        for i in 1:n, j in 1:41
+            onrim = i == 1 || i == n || j == 1 || j == 41
+            onrim && !(i == 1 && (j == 6 || j == 36)) && (dem[i, j] += 100)
+        end
+        streams = [j == 6 || j == 36 for i in 1:n, j in 1:41]
+        return dem, streams, profile
+    end
 
-        # FastSweeping cannot honour the downhill constraint
-        @test_throws ArgumentError relative_elevation(
-            valley,
-            stream;
+    @testset "Spread" begin
+        # tan(slope) friction: the height climbed, within half a cell of relief
+        dem, stream, lateral, _ = rimmed_valley()
+        s = relative_elevation(dem, stream; method = Spread(), cellsize = unit)
+        inner = falses(size(dem))
+        inner[3:(end - 2), 3:(end - 2)] .= true
+        @test all(iszero, s[stream])
+        @test all(abs.(s[inner] .- lateral[inner]) .<= 0.6)
+
+        # Column 26 drains to the low valley: its height above that stream (9.1), not the
+        # cheaper climb over the ridge from the high valley (5.9).
+        dem, streams, profile = two_valleys()
+        r = relative_elevation(dem, streams; method = Spread(), cellsize = unit)
+        @test all(abs.(r[3:19, 26] .- profile[26]) .<= 0.6)
+        @test all(isfinite, r[2:(end - 1), 2:(end - 1)])  # divide cells get a value too
+
+        # Only the friction changes, so any spread method works
+        f = relative_elevation(
+            dem,
+            streams;
             method = Spread(method = Geomorphometry.FastSweeping()),
             cellsize = unit,
         )
+        inner = falses(size(dem))
+        inner[3:(end - 2), 3:(end - 2)] .= true
+        @test isapprox(f[inner], r[inner]; rtol = 0.1)
     end
 ```
 
+(`Geomorphometry.FastSweeping` is qualified because Eikonal exports the same name; the test
+file runs after `import Eikonal` in `test/runtests.jl`.)
+
 **Step 2: Run the tests.** Expected: `UndefVarError: Spread`.
 
-**Step 3: Implement** — append to `src/relative_elevation.jl`:
+**Step 3: Implement** — add `Spread` to the export line and append to `src/relative_elevation.jl`:
 
 ```julia
 """
-    Spread(; method=Tomlin(), flow=D8(), threshold=1e6, friction=nothing, barrier=nothing, downhill=true)
+    Spread(; method=Tomlin(), flow=D8(), threshold=1e6)
 
 Relative elevation as the friction distance ([`spread`](@ref)) from the drainage cells, as
-method for [`relative_elevation`](@ref). The default `friction` is the tangent of the slope
-(rise over run) of the depression-filled DEM, so a path costs at least the height it climbs,
-and exactly that along the steepest ascent [tomlin1983digital](@cite).
+method for [`relative_elevation`](@ref), with spread `method` [`Tomlin`](@ref),
+[`Eastman`](@ref) or [`FastSweeping`](@ref) [tomlin1983digital](@cite).
 
-# Arguments
-- `method`: spread method, [`Tomlin`](@ref), [`Eastman`](@ref) or [`FastSweeping`](@ref).
-- `flow`, `threshold`: flow direction method and upslope area (in m²) that define the drainage
-  cells when no drainage mask is given.
-- `friction`: friction per cell, or `nothing` for the slope of the filled DEM.
-- `barrier`: mask of impassable cells, such as drainage divides or dikes.
-- `downhill`: only spread to cells that are not lower on the filled DEM, because water only
-  flows downhill to the drainage. This prevents spreading over a ridge into the next valley.
-  Not supported by `FastSweeping`.
+The friction is the tangent of the slope (rise over run) of the depression-filled DEM, so a
+path costs at least the height it climbs, and exactly that along the steepest ascent. Water
+does not flow over a ridge into the next valley, so the divides between the catchments of the
+stream links are impassable. `flow` and `threshold` (in m²) define the stream network and its
+catchments; a drainage mask replaces the network. Divide cells get the cost of their cheapest
+step from a neighbour.
 
 The first step from a drainage cell averages the friction of both cells, so cells next to the
-drainage are lower by about half their slope times the cell size. Cells that are not reached
-are `NaN`.
+drainage are lower by about half their slope times the cell size. Cells that are not reached,
+such as catchments that leave the grid without drainage, are `NaN`.
 """
-Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real, R, B} <: RelativeElevationMethod
+Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real} <:
+                   RelativeElevationMethod
     method::M = Tomlin()
     flow::F = D8()
     threshold::T = 1.0e6
-    friction::R = nothing
-    barrier::B = nothing
-    downhill::Bool = true
 end
 
 function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
-    filled = filldepressions(dem)
-    stream = isnothing(drainage) ? _drainage(m.flow, m.threshold, dem, cellsize) : drainage
-    friction = isnothing(m.friction) ? _slopefriction(filled, cellsize) : Float64.(m.friction)
-    isnothing(m.barrier) || (friction[m.barrier] .= Inf)
-    friction[.!isfinite.(dem)] .= Inf
-    elevation = m.downhill ? filled : nothing
-    output = spread(stream, 0.0, friction; method = m.method, cellsize, elevation)
+    acc, flowdirs = flowaccumulation(dem; method = m.flow, cellsize)
+    stream = isnothing(drainage) ? acc .>= m.threshold : drainage
+    R = eachcell(dem)
+    L = _linearindices(dem)
+    order = _receiver_order(dem, flowdirs, R, L, cellsize)
+    dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
+    labels = _link_catchments(stream, order, dominant)
+    divide = _divides(labels, stream, dem)
+
+    slopefriction = _slopefriction(filldepressions(dem), cellsize)
+    friction = copy(slopefriction)
+    friction[divide] .= Inf
+    output = spread(stream, 0.0, friction; method = m.method, cellsize)
+    _reach_divides!(output, divide, slopefriction, dem, cellsize)
     output[.!isfinite.(output) .| .!isfinite.(dem)] .= NaN
     return output
 end
@@ -838,6 +706,61 @@ function _slopefriction(filled, cellsize)
     end
     return friction
 end
+
+# Label the catchment of each stream link. A link starts at an outlet or where streams join.
+function _link_catchments(stream, order, dominant)
+    inflow = zeros(Int8, length(dominant))
+    for i in eachindex(dominant)
+        d = dominant[i]
+        stream[i] && d > 0 && stream[d] && (inflow[d] += 1)
+    end
+    labels = similar(stream, Int)
+    fill!(labels, 0)
+    next = 0
+    for i in order  # receivers first
+        d = dominant[i]
+        if d == 0 || (stream[i] && (!stream[d] || inflow[d] > 1))
+            next += 1
+            labels[i] = next
+        else
+            labels[i] = labels[d]
+        end
+    end
+    return labels
+end
+
+# Cells (not drainage) next to a cell of another catchment.
+function _divides(labels, stream, dem)
+    divide = falses(size(dem))
+    for cell in CartesianIndices(dem)
+        stream[cell] && continue
+        for neighbor in neighbors(dem, cell)
+            if labels[neighbor] != labels[cell]
+                divide[cell] = true
+                break
+            end
+        end
+    end
+    return divide
+end
+
+# Divide cells cannot be crossed, but get the cost of the cheapest step from a neighbour.
+function _reach_divides!(output, divide, friction, dem, cellsize)
+    δx, δy = abs.(cellsize)
+    for cell in CartesianIndices(dem)
+        divide[cell] || continue
+        best = oftype(output[cell], Inf)
+        for neighbor in neighbors(dem, cell)
+            divide[neighbor] && continue
+            isfinite(output[neighbor]) || continue
+            a, b = Tuple(cell - neighbor)
+            step = hypot(a * δx, b * δy) * (friction[cell] + friction[neighbor]) / 2
+            best = min(best, output[neighbor] + step)
+        end
+        output[cell] = best
+    end
+    return output
+end
 ```
 
 **Step 4: Run the tests.** Expected: pass.
@@ -846,12 +769,12 @@ end
 
 ```bash
 git add src/relative_elevation.jl src/Geomorphometry.jl test/relative_elevation.jl
-git commit -m "Add Spread relative elevation with slope friction and downhill constraint."
+git commit -m "Add Spread relative elevation with slope friction and impassable divides."
 ```
 
 ---
 
-### Task 7: Documentation and changelog
+### Task 6: Documentation and changelog
 
 **Files:**
 - Modify: `docs/src/refs.bib` (two entries)
@@ -918,15 +841,14 @@ heatmap(near, colormap = :deep, colorrange = (0, 50))
 :::
 ````
 
-Check first that `dtm` and `mask` are defined in the `@setup plots` block and the
-`## Cost distance` section of `docs/src/usage.md` (they are used there). If `dtm` contains
-missing values, convert it as in that section.
+Check first that `dtm` and `mask` are defined in the `@setup plots` block and used in the
+`## Cost distance` section of `docs/src/usage.md`; follow the same conversion if `dtm` has
+missing values.
 
 **Step 3: Changelog** — under `## [Unreleased]`, `## Added`:
 
 ```markdown
-- Added `relative_elevation` with the methods `HAND`, `Spread` and `Nearest`. `HAND` combines multiple flow directions with `FlowWeighted`, `Minimum` or `Maximum`; cells whose flow leaves the grid without reaching drainage are `NaN`.
-- Added an `elevation` keyword to `spread` (`Tomlin`, `Eastman`) to only accumulate cost uphill from the sources.
+- Added `relative_elevation` with the methods `HAND`, `Spread` and `Nearest`. `HAND` combines multiple flow directions with `FlowWeighted`, `Minimum` or `Maximum`; cells whose flow leaves the grid without reaching drainage are `NaN`. `Spread` uses the slope of the filled DEM as friction and does not cross the divides between stream catchments.
 ```
 
 **Step 4: Commit**
@@ -938,27 +860,26 @@ git commit -m "Document relative_elevation."
 
 ---
 
-### Task 8: Format and verify
+### Task 7: Format and verify
 
-**Step 1: Format** the new and changed source files with the repo config (JuliaFormatter in a
-temporary environment, never the global one):
+**Step 1: Format** the new files with the repo config (JuliaFormatter in a temporary
+environment, never the global one):
 
 ```julia
 using JuliaFormatter
-for f in ("src/relative_elevation.jl", "src/spread.jl", "ext/GeomorphometryEikonalExt.jl", "test/relative_elevation.jl")
-    format(f)
-end
+format("src/relative_elevation.jl")
+format("test/relative_elevation.jl")
 ```
 
 `test/runtests.jl` on `main` is not formatter-clean: do not format it as a whole.
 
 **Step 2: Run the full test suite.** Expected: all pass, 0 failures, 0 errors (Aqua and
 ExplicitImports included). If ExplicitImports flags a new non-public qualified access, use an
-explicit import from `Geomorphometry` internals instead of widening the ignore list.
+explicit import of the `Geomorphometry` internal instead of widening the ignore list.
 
 **Step 3: Smoke test on real data** (optional, not committed): the Lahn subset of the Rhine
-COP30 DEM in the scratchpad; `HAND(method = FD8())`, `Spread()`, `Nearest()` with
-`threshold = 2e6` should give medians near 43, 45 and 37 m.
+COP30 DEM in the session scratchpad, with `threshold = 2e6`. Expect medians near 43 m
+(`HAND(method = FD8())`), 45 m (`Spread()`) and 37 m (`Nearest()`).
 
 **Step 4: Commit** any formatting changes:
 
