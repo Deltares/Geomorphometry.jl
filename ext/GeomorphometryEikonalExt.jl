@@ -1,37 +1,56 @@
 module GeomorphometryEikonalExt
 
 using Geomorphometry
-using Eikonal
+using Eikonal: Eikonal
 
 """
-    spread(::FastSweeping, points::AbstractMatrix{<:Real}, initial::AbstractMatrix{<:Real}, friction::AbstractMatrix{<:Real}; )
+    spread(::FastSweeping, points::Vector{CartesianIndex{2}}, initial::AbstractMatrix{<:Real}, friction::AbstractMatrix{<:Real}; cellsize=cellsize(friction), limit=Inf)
 
-Total friction distance spread from `points` as described by [Zhao, H (2005)](@cite zhaoFastSweepingMethod2005). 
+Total friction distance spread from `points` as described by [Zhao, H (2005)](@cite zhaoFastSweepingMethod2005).
+Requires square cells, as Eikonal.jl uses a single grid spacing.
 
 # Output
 - `Array{Float64,2}` Total friction distance
 
 # Arguments
-- `points::Vector{CartesianIndex}` Input Array
-- `initial::AbstractVector{<:Real}` Initial values of the result
-- `friction::Matrix{<:Real}` Friction map
+- `points::Vector{CartesianIndex}` Source cells to spread from
+- `initial::AbstractMatrix{<:Real}` Initial values of the result at the source cells
+- `friction::Matrix{<:Real}` Friction (cost per unit distance) per cell
+- `cellsize=cellsize(friction)` Cell size, used to scale distances
+- `limit=Inf` Value for unreached cells
 """
 function Geomorphometry.spread(
     fs::Geomorphometry.FastSweeping,
     points,
     initial,
     friction;
-    kwargs...,
+    cellsize = Geomorphometry.cellsize(friction),
+    limit = Inf,
 )
-    result = similar(friction)
+    δx, δy = abs.(cellsize)
+    δx ≈ δy || throw(
+        ArgumentError(
+            "FastSweeping requires square cells, as Eikonal.jl uses a single grid spacing. Got cellsize $cellsize; use Tomlin() or Eastman() instead.",
+        ),
+    )
+    # Eikonal.jl solves on the corners (vertices) of its cells. We use these vertices as
+    # our cell centres, so its cells lie between four of our cells and get their mean
+    # friction, scaled from cost per unit distance to cost per cell.
+    n, m = size(friction)
+    f = friction
+    σ = fill(typemax(float(eltype(f))), n, m)
+    @views σ[1:(n - 1), 1:(m - 1)] .=
+        δx .* (
+            f[1:(end - 1), 1:(end - 1)] .+ f[2:end, 1:(end - 1)] .+ f[1:(end - 1), 2:end] .+
+            f[2:end, 2:end]
+        ) ./ 4
 
-    solver = Eikonal.FastSweeping(parent(friction))
+    solver = Eikonal.FastSweeping(σ)
     for I in points
         solver.t[I] = initial[I]
     end
     Eikonal.sweep!(solver; nsweeps = fs.iterations, verbose = fs.debug, epsilon = fs.eps)
-    result .= solver.t[2:end, 2:end]
-    result
+    return min.(solver.t[1:n, 1:m], limit)
 end
 
 end

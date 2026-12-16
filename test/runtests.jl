@@ -2,6 +2,7 @@ using Geomorphometry
 using Test
 using Aqua
 using ExplicitImports
+import Eikonal  # loads the FastSweeping extension
 
 function Geomorphometry.decompose(
     ::Type{Int},
@@ -27,12 +28,13 @@ end
         # exposes. `Base.@deprecate_binding` is the standard way to deprecate a
         # name, but it is not public either. The public-ness checks use
         # `Base.ispublic` only on Julia 1.11+, so gate them by version to avoid
-        # false positives on 1.10.
+        # false positives on 1.10. The Eikonal extension (loaded above) uses the
+        # internal `cellsize` of the package as default, like the other extensions.
         test_explicit_imports(
             Geomorphometry;
             all_explicit_imports_are_public = VERSION >= v"1.11",
             all_qualified_accesses_are_public = VERSION >= v"1.11" ?
-                                                (; ignore = (:Kernel, Symbol("@deprecate_binding"))) : false,
+                                                (; ignore = (:Kernel, Symbol("@deprecate_binding"), :cellsize)) : false,
         )
     end
     # Must run after ExplicitImports
@@ -78,6 +80,66 @@ end
         friction = [1.0 200 1 1 1; 200 1 1 4 4; 1 1 4 4 4; 1 1 3 200 200; 1 Inf 3 200 4]
         @test spread(points, initial, friction; method = Tomlin()) ==
               spread(points, initial, friction; method = Eastman())
+
+        @testset "FastSweeping" begin
+            FastSweeping = Geomorphometry.FastSweeping  # Eikonal exports the same name
+            n, c = 41, 21
+            source = zeros(n, n)
+            source[c, c] = 1
+            uniform = ones(n, n)
+            cs = (2.0, 2.0)
+            d = spread(source, 0.0, uniform; method = FastSweeping(), cellsize = cs)
+            # The source keeps its value and distances along the axes are exact
+            @test d[c, c] == 0
+            @test argmin(d) == CartesianIndex(c, c)
+            @test d[c + 10, c] ≈ 20
+            @test d[c - 10, c] ≈ 20
+            @test d[c, c + 10] ≈ 20
+            @test d[c, c - 10] ≈ 20
+            # Off-axis, the first-order error converges with grid refinement,
+            # unlike the error of the 8-connected Tomlin method.
+            euclid = hypot(14, 6)  # 7 and 3 cells away
+            t = spread(source, 0.0, uniform; method = Tomlin(), cellsize = cs)
+            @test abs(d[c - 7, c + 3] - euclid) < abs(t[c - 7, c + 3] - euclid)
+            fine = zeros(4n - 3, 4n - 3)
+            fine[4c - 3, 4c - 3] = 1
+            df = spread(
+                fine,
+                0.0,
+                ones(size(fine));
+                method = FastSweeping(),
+                cellsize = cs ./ 4,
+            )
+            @test isapprox(df[4c - 3 - 28, 4c - 3 + 12], euclid; rtol = 0.03)
+            # A negative cellsize (north-up GeoTIFF) gives the same distances
+            @test spread(
+                source,
+                0.0,
+                uniform;
+                method = FastSweeping(),
+                cellsize = (2.0, -2.0),
+            ) ≈ d
+            # Initial values are kept and friction scales the cost
+            d2 = spread(source, 3.0, 2 .* uniform; method = FastSweeping(), cellsize = cs)
+            @test d2[c, c] == 3
+            @test d2[c + 10, c] ≈ 3 + 40
+            # Infinite friction is impassable
+            wall = copy(uniform)
+            wall[:, c + 5] .= Inf
+            dw = spread(source, 0.0, wall; method = FastSweeping(), cellsize = cs)
+            @test all(isfinite, dw[:, c + 4])
+            @test all(isinf, dw[:, (c + 5):end])
+            # Consistent with the 8-connected Tomlin result
+            @test isapprox(d, t; rtol = 0.1)
+            # Eikonal.jl has a single grid spacing, so non-square cells are rejected
+            @test_throws ArgumentError spread(
+                source,
+                0.0,
+                uniform;
+                method = FastSweeping(),
+                cellsize = (2.0, 5.0),
+            )
+        end
     end
     @testset "terrain" begin
         A = rand(25, 25)
