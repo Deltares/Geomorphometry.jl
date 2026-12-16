@@ -260,10 +260,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             cellsize = unit,
         )
         @test isapprox(e[inner], r[inner]; rtol = 0.1)
-        # Eastman finds the exact friction distance. Tomlin overestimates a few cells, as its
-        # queue does not lower the priority of a cell that is already queued (src/spread.jl).
-        @test all(e[inner] .<= r[inner] .+ 1.0e-9)
-        @test_broken maximum(abs.(e[inner] .- r[inner])) <= 1.0e-6
+        # Eastman with enough iterations and Tomlin both find the exact friction distance
+        @test maximum(abs.(e[inner] .- r[inner])) <= 1.0e-9
 
         # The result type follows the DEM
         @test eltype(r) == Float64

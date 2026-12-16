@@ -81,6 +81,19 @@ end
         @test spread(points, initial, friction; method = Tomlin()) ==
               spread(points, initial, friction; method = Eastman())
 
+        @testset "Tomlin finalises cells in cost order" begin
+            # A cell that is already queued must get a lower priority when a lower cost is found.
+            # Eastman with enough iterations converges to the exact 8-connected result.
+            n = 25
+            varied = [1.0 + mod(3i + 7j, 5) + 0.5 * mod(i * j, 3) for i in 1:n, j in 1:n]
+            sources = zeros(n, n)
+            sources[3, 4] = 1
+            sources[20, 18] = 1
+            t = spread(sources, 0.0, varied; method = Tomlin())
+            e = spread(sources, 0.0, varied; method = Eastman(iterations = 100))
+            @test maximum(abs.(t .- e)) < 1.0e-9
+        end
+
         @testset "FastSweeping" begin
             FastSweeping = Geomorphometry.FastSweeping  # Eikonal exports the same name
             n, c = 41, 21

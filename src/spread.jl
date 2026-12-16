@@ -79,7 +79,8 @@ function spread!(pq, mask, result, friction, zone, distances)
         if nr < result[i]  # cells where new distance is lower
             result[i] = nr
             zone[i] = zone[I]
-            haskey(pq, Tuple(i)) || enqueue!(pq, Tuple(i), result[i])
+            # Also lowers the priority of a cell that is already queued
+            enqueue!(pq, Tuple(i), nr)
         end
     end
 end
