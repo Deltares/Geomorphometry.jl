@@ -190,7 +190,10 @@ function _receiver_order(dem, flowdirs, R, L, cellsize)
     end
     tail == n || error(
         "Flow directions do not form an acyclic graph within the grid: ",
-        n - tail, " of ", n, " cells drain into a cycle or outside the grid.",
+        n - tail,
+        " of ",
+        n,
+        " cells drain into a cycle or outside the grid.",
     )
     return queue
 end
@@ -260,7 +263,8 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
             weights[n] = acc[d]
         end
         # No receiver with a height: the flow leaves the grid without reaching drainage.
-        n > 0 && (output[i] = _aggregate(m.aggregate, view(values, 1:n), view(weights, 1:n)))
+        n > 0 &&
+            (output[i] = _aggregate(m.aggregate, view(values, 1:n), view(weights, 1:n)))
     end
     return output
 end
@@ -509,7 +513,11 @@ function _network_links(stream, order, receiver, area, minarea)
     tributaries = zeros(UInt8, length(receiver))  # counted up to 2
     for i in eachindex(receiver)
         s = below[i]
-        stream[i] && s > 0 && area[i] >= minarea && tributaries[s] < 2 && (tributaries[s] += 1)
+        stream[i] &&
+            s > 0 &&
+            area[i] >= minarea &&
+            tributaries[s] < 2 &&
+            (tributaries[s] += 1)
     end
     links = zeros(Int, length(receiver))
     next = 0
@@ -609,7 +617,15 @@ end
 # catchment, sweeping in alternating directions until no cost gets lower. Only cells with a
 # neighbour that got cheaper are visited again. Returns the number of sweeps, and warns if
 # `limit` sweeps do not suffice: the costs are then too high, but still those of paths.
-function _relax!(cost, targets, labels, friction, dem, cellsize; limit = 10 * maximum(size(dem)))
+function _relax!(
+    cost,
+    targets,
+    labels,
+    friction,
+    dem,
+    cellsize;
+    limit = 10 * maximum(size(dem)),
+)
     cells = findall(targets)
     pending = copy(targets)
     for sweep in 1:limit
@@ -621,13 +637,18 @@ function _relax!(cost, targets, labels, friction, dem, cellsize; limit = 10 * ma
             for neighbor in neighbors(dem, cell)
                 labels[neighbor] == labels[cell] || continue
                 distance = celldistance(dem, cell, neighbor; cellsize)
-                best = min(best, cost[neighbor] + distance * (friction[cell] + friction[neighbor]) / 2)
+                best = min(
+                    best,
+                    cost[neighbor] + distance * (friction[cell] + friction[neighbor]) / 2,
+                )
             end
             best < cost[cell] || continue
             cost[cell] = best
             changed = true
             for neighbor in neighbors(dem, cell)
-                targets[neighbor] && labels[neighbor] == labels[cell] && (pending[neighbor] = true)
+                targets[neighbor] &&
+                    labels[neighbor] == labels[cell] &&
+                    (pending[neighbor] = true)
             end
         end
         changed || return sweep

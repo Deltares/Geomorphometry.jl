@@ -1,5 +1,6 @@
 struct EchoMethod <: Geomorphometry.RelativeElevationMethod end
-Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (drainage, cellsize)
+Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
+    (drainage, cellsize)
 
 @testset "relative elevation" begin
     @testset "aggregations" begin
@@ -53,7 +54,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
                 k == 0 && return dominant[i] == 0
                 indices = [L[receivers[q]] for q in 1:k]
                 return all(j -> position[j] < position[i], indices) &&
-                       dominant[i] in indices && acc[dominant[i]] == maximum(acc[indices])
+                       dominant[i] in indices &&
+                       acc[dominant[i]] == maximum(acc[indices])
             end
             bad = filter(i -> !ok(i), eachindex(wavy))
             @test isempty(bad)
@@ -69,7 +71,13 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         @test_throws ErrorException Geomorphometry._receiver_order(dem, cycle, R, L, (1, 1))
         outside = fill(FlowDirection{D8D, UInt8}(0), size(dem))
         outside[1, 1] = FlowDirection{D8D}(CartesianIndex(-1, 0))
-        @test_throws ErrorException Geomorphometry._receiver_order(dem, outside, R, L, (1, 1))
+        @test_throws ErrorException Geomorphometry._receiver_order(
+            dem,
+            outside,
+            R,
+            L,
+            (1, 1),
+        )
     end
 
     # V-shaped valley (`side` and `down` slopes) draining to the outlet (1, c), with a high rim.
@@ -93,41 +101,67 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             method = HAND(method = D8(), threshold = 200, aggregate = Minimum()),
             cellsize = unit,
         )
-        old = height_above_nearest_drainage(wavy; method = D8(), threshold = 200, cellsize = unit)
+        old = height_above_nearest_drainage(
+            wavy;
+            method = D8(),
+            threshold = 200,
+            cellsize = unit,
+        )
         defined = isfinite.(new)
         @test count(defined) > length(wavy) / 2
         @test new[defined] == old[defined]
 
         dem, stream, lateral, interior = rimmed_valley()
         for flow in (D8(), DInf(), FD8()), aggregate in (FlowWeighted(), Minimum())
-            h = relative_elevation(dem, stream; method = HAND(; method = flow, aggregate), cellsize = unit)
+            h = relative_elevation(
+                dem,
+                stream;
+                method = HAND(; method = flow, aggregate),
+                cellsize = unit,
+            )
             @test all(iszero, h[stream])
             @test all(isnan, h[.!interior .& .!stream])  # rim: flow leaves the grid
             # Within two valley slopes (1% each) of the lateral height
-            @test all(abs.(h[interior] .- lateral[interior]) .<= 0.02 .* lateral[interior] .+ 1e-9)
+            @test all(
+                abs.(h[interior] .- lateral[interior]) .<=
+                0.02 .* lateral[interior] .+ 1e-9,
+            )
         end
         for flow in (DInf(), FD8())
             low, mid, high = (
-                relative_elevation(dem, stream; method = HAND(; method = flow, aggregate), cellsize = unit)
-                for aggregate in (Minimum(), FlowWeighted(), Maximum())
+                relative_elevation(
+                    dem,
+                    stream;
+                    method = HAND(; method = flow, aggregate),
+                    cellsize = unit,
+                ) for aggregate in (Minimum(), FlowWeighted(), Maximum())
             )
             @test all(low[interior] .<= mid[interior] .+ 1e-12)
             @test all(mid[interior] .<= high[interior] .+ 1e-12)
         end
-        @test eltype(relative_elevation(Float32.(dem), stream; method = HAND(), cellsize = unit)) ==
-              Float32
+        @test eltype(
+            relative_elevation(Float32.(dem), stream; method = HAND(), cellsize = unit),
+        ) == Float32
         # A nodata hole in the stream blocks flow, but the drainage above it is still drainage.
         hole = copy(dem)
         hole[15, 11] = NaN
         expected = .!interior .& .!stream
         expected[15, 11] = true
         for flow in (D8(), DInf(), FD8())
-            h = relative_elevation(hole, stream; method = HAND(; method = flow), cellsize = unit)
+            h = relative_elevation(
+                hole,
+                stream;
+                method = HAND(; method = flow),
+                cellsize = unit,
+            )
             @test isnan.(h) == expected
         end
         # Drainage from the threshold, and the method as a function
         method = HAND(method = D8(), threshold = 20)
-        @test isequal(relative_elevation(dem; method, cellsize = unit), method(dem; cellsize = unit))
+        @test isequal(
+            relative_elevation(dem; method, cellsize = unit),
+            method(dem; cellsize = unit),
+        )
         @test_logs relative_elevation(dem; method, cellsize = unit)
         @test_logs (:warn, r"No drainage cells") relative_elevation(
             [Float64(i + 2j) for i in 1:5, j in 1:5];
@@ -139,7 +173,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
     @testset "HAND stream burning" begin
         # Chain 1 → 2 → 3 → 4 → 5 (outlet); `order` lists receivers first.
         stream = [true, false, false, false, false]
-        @test Geomorphometry._burn_dominant!(stream, [5, 4, 3, 2, 1], [2, 3, 4, 5, 0]) == trues(5)
+        @test Geomorphometry._burn_dominant!(stream, [5, 4, 3, 2, 1], [2, 3, 4, 5, 0]) ==
+              trues(5)
         # Branches 1 → 2 → 5 and 3 → 4 → 5: only the stream branch is burned.
         stream = [true, false, false, false, false]
         @test Geomorphometry._burn_dominant!(stream, [5, 2, 4, 1, 3], [2, 5, 4, 5, 0]) ==
@@ -151,7 +186,11 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         L = Geomorphometry._linearindices(wavy)
         receivers = Vector{eltype(R)}(undef, Geomorphometry._MAX_RECEIVERS)
         for flow in (DInf(), FD8())
-            h = relative_elevation(wavy; method = HAND(method = flow, threshold = 200), cellsize = unit)
+            h = relative_elevation(
+                wavy;
+                method = HAND(method = flow, threshold = 200),
+                cellsize = unit,
+            )
             acc, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
             order = Geomorphometry._receiver_order(wavy, flowdirs, R, L, unit)
             filled = similar(wavy)
@@ -179,7 +218,10 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         C = CartesianIndices(mask)
         features = findall(mask)
         distance(a, b) = hypot((a[1] - b[1]) * cs[1], (a[2] - b[2]) * cs[2])
-        @test all(distance(I, C[nearest[I]]) ≈ minimum(distance(I, F) for F in features) for I in C)
+        @test all(
+            distance(I, C[nearest[I]]) ≈ minimum(distance(I, F) for F in features) for
+            I in C
+        )
         @test all(iszero, Geomorphometry._nearest_feature(falses(4, 5), cs))
         # The sign of the cellsize does not matter
         flipped = Geomorphometry._nearest_feature(mask, (2.0, -5.0))
@@ -189,8 +231,9 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         r = relative_elevation(dem, stream; method = Nearest(), cellsize = unit)
         @test all(iszero, r[stream])
         @test r[interior] ≈ lateral[interior]
-        @test eltype(relative_elevation(Float32.(dem), stream; method = Nearest(), cellsize = unit)) ==
-              Float32
+        @test eltype(
+            relative_elevation(Float32.(dem), stream; method = Nearest(), cellsize = unit),
+        ) == Float32
         # Drainage cells without elevation are ignored, and NaN cells give NaN
         hole = copy(dem)
         hole[15, 11] = NaN
@@ -201,11 +244,16 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         dem16 = UInt16[5 5 5; 4 5 6]
         mask16 = falses(2, 3)
         mask16[1, 1] = true
-        @test relative_elevation(dem16, mask16; method = Nearest(), cellsize = unit) == [0 0 0; -1 0 1]
+        @test relative_elevation(dem16, mask16; method = Nearest(), cellsize = unit) ==
+              [0 0 0; -1 0 1]
         # Drainage from the threshold, with the flow method and cellsize of the method
         cs2 = (2.0, 2.0)
         drainage = flowaccumulation(dem; method = DInf(), cellsize = cs2)[1] .>= 80  # 20 cells
-        r = relative_elevation(dem; method = Nearest(flow = DInf(), threshold = 80), cellsize = cs2)
+        r = relative_elevation(
+            dem;
+            method = Nearest(flow = DInf(), threshold = 80),
+            cellsize = cs2,
+        )
         @test any(drainage)
         @test iszero.(r) == drainage
         @test all(isfinite, r)
@@ -215,8 +263,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
     # (1, 6) and (1, 36), with a high rim elsewhere.
     function two_valleys(; n = 21)
         profile = [
-            j <= 6 ? 6.0 - j : j <= 28 ? 10 * (j - 6) / 22 :
-            j <= 36 ? 10 - 5 * (j - 28) / 8 : 5.0 + (j - 36) for j in 1:41
+            j <= 6 ? 6.0 - j :
+            j <= 28 ? 10 * (j - 6) / 22 : j <= 36 ? 10 - 5 * (j - 28) / 8 : 5.0 + (j - 36) for j in 1:41
         ]
         dem = [profile[j] + 0.01 * (i - 1) for i in 1:n, j in 1:41]
         for i in 1:n, j in 1:41
@@ -232,9 +280,16 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
     function y_valley(; n = 41)
         floor = [((i, 21), 0.01 * (i - 1)) for i in 1:15]
         for t in 1:18
-            push!(floor, ((15 + t, 21 - t), 0.14 + 0.01 * t), ((15 + t, 21 + t), 0.14 + 0.5 * t))
+            push!(
+                floor,
+                ((15 + t, 21 - t), 0.14 + 0.01 * t),
+                ((15 + t, 21 + t), 0.14 + 0.5 * t),
+            )
         end
-        dem = [minimum(z + hypot(i - p[1], j - p[2]) for (p, z) in floor) for i in 1:n, j in 1:n]
+        dem = [
+            minimum(z + hypot(i - p[1], j - p[2]) for (p, z) in floor) for
+            i in 1:n, j in 1:n
+        ]
         for i in 1:n, j in 1:n
             onrim = i == 1 || i == n || j == 1 || j == n
             onrim && !(i == 1 && j == 21) && (dem[i, j] += 100)
@@ -250,8 +305,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
     # (1, 20:22), with 1:1 side slopes and a high rim.
     function floodplain(; n = 61, m = 41, c = 21)
         dem = [
-            max(abs(j - c) - 3, 0) + 0.001 * (i - 1) + 0.001 * (1 + sin(7.3i + 3.1j)) for
-            i in 1:n, j in 1:m
+            max(abs(j - c) - 3, 0) + 0.001 * (i - 1) + 0.001 * (1 + sin(7.3i + 3.1j))
+            for i in 1:n, j in 1:m
         ]
         for i in 1:n, j in 1:m
             onrim = i == 1 || i == n || j == 1 || j == m
@@ -301,8 +356,9 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
 
         # The result type follows the DEM
         @test eltype(r) == Float64
-        @test eltype(relative_elevation(Float32.(dem), streams; method = Spread(), cellsize = unit)) ==
-              Float32
+        @test eltype(
+            relative_elevation(Float32.(dem), streams; method = Spread(), cellsize = unit),
+        ) == Float32
 
         # Drainage from the threshold: only the drainage cells cost nothing
         network = flowaccumulation(dem; method = D8(), cellsize = unit)[1] .>= 20
@@ -311,7 +367,11 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         @test iszero.(t) == network
         # A DInf network from the threshold has gaps; it is extended downstream, as for HAND
         acc = flowaccumulation(wavy; method = DInf(), cellsize = unit)[1]
-        t = relative_elevation(wavy; method = Spread(flow = DInf(), threshold = 50), cellsize = unit)
+        t = relative_elevation(
+            wavy;
+            method = Spread(flow = DInf(), threshold = 50),
+            cellsize = unit,
+        )
         @test all(iszero, t[acc .>= 50])
         @test count(iszero, t) > count(acc .>= 50)
 
@@ -323,7 +383,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         @test isnan(h[15, 11])
         @test all(iszero, h[stream .& .!isnan.(hole)])
         # Cells next to nodata climb at the rise over run to their finite neighbours
-        dem, stream, lateral, _ = rimmed_valley(; n = 41, m = 31, c = 16, side = 0.05, down = 0.001)
+        dem, stream, lateral, _ =
+            rimmed_valley(; n = 41, m = 31, c = 16, side = 0.05, down = 0.001)
         dem[20:21, 20:21] .= NaN
         h = relative_elevation(dem, stream; method = Spread(), cellsize = unit)
         ring = falses(size(dem))
@@ -334,8 +395,16 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         # Catchments follow the flow to the drainage, so cells are NaN where HAND is NaN: where
         # the flow leaves the grid without reaching drainage.
         for flow in (D8(), DInf(), FD8()), threshold in (50, 200)
-            r = relative_elevation(wavy; method = Spread(; flow, threshold), cellsize = unit)
-            h = relative_elevation(wavy; method = HAND(; method = flow, threshold), cellsize = unit)
+            r = relative_elevation(
+                wavy;
+                method = Spread(; flow, threshold),
+                cellsize = unit,
+            )
+            h = relative_elevation(
+                wavy;
+                method = HAND(; method = flow, threshold),
+                cellsize = unit,
+            )
             @test isnan.(r) == isnan.(h)
         end
         # A connected drainage mask is one link, also where it is wider than a flow path or flow
@@ -347,7 +416,9 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         method = Spread(threshold = 50)  # each lane drains more than the threshold
         for width in (1, 3, 5)
             mask = [abs(j - 21) <= width ÷ 2 for i in axes(dem, 1), j in axes(dem, 2)]
-            @test allequal(Geomorphometry._spread_setup(method, dem, mask, unit).labels[mask])
+            @test allequal(
+                Geomorphometry._spread_setup(method, dem, mask, unit).labels[mask],
+            )
             r = relative_elevation(dem, mask; method, cellsize = unit)
             h = relative_elevation(dem, mask; method = HAND(method = D8()), cellsize = unit)
             @test isnan.(r) == isnan.(h)
@@ -364,14 +435,25 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         labels = Geomorphometry._spread_setup(method, dem, nothing, unit).labels
         @test allunique((labels[10, 21], labels[25, 11], labels[25, 31]))
         r = relative_elevation(dem; method, cellsize = unit)
-        h = relative_elevation(dem; method = HAND(method = D8(), threshold = 50), cellsize = unit)
+        h = relative_elevation(
+            dem;
+            method = HAND(method = D8(), threshold = 50),
+            cellsize = unit,
+        )
         @test all(r[27:32, 22] .>= h[27:32, 22] .- 1)
         # The branches of the mask step diagonally, but they are connected: one link
-        @test allequal(Geomorphometry._spread_setup(method, dem, stream, unit).labels[stream])
+        @test allequal(
+            Geomorphometry._spread_setup(method, dem, stream, unit).labels[stream],
+        )
         # Tributaries need the upslope area along the receivers, so the wider networks of
         # multiple flow directions do not split into many more links than D8.
         function links(flow)
-            parts = Geomorphometry._spread_setup(Spread(; flow, threshold = 200), wavy, nothing, unit)
+            parts = Geomorphometry._spread_setup(
+                Spread(; flow, threshold = 200),
+                wavy,
+                nothing,
+                unit,
+            )
             return length(unique(parts.labels[parts.stream]))
         end
         @test links(DInf()) <= 2 * links(D8())
@@ -380,11 +462,17 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         # Each cost is that of the cheapest path within the cell's own catchment: a spread from
         # the drainage of each catchment in turn, with the other catchments impassable.
         function incatchment(dem, drainage, method, cs)
-            (; stream, labels, friction) = Geomorphometry._spread_setup(method, dem, drainage, cs)
+            (; stream, labels, friction) =
+                Geomorphometry._spread_setup(method, dem, drainage, cs)
             cost = fill(Inf, size(dem))
             for label in unique(labels[stream])
                 inside = labels .== label
-                c = spread(stream .& inside, 0.0, ifelse.(inside, friction, Inf); cellsize = cs)
+                c = spread(
+                    stream .& inside,
+                    0.0,
+                    ifelse.(inside, friction, Inf);
+                    cellsize = cs,
+                )
                 cost[inside] .= c[inside]
             end
             return cost
@@ -410,27 +498,40 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         # cell centres: by up to 8% (their detour), and half a cell of relief at the drainage.
         for (dem, drainage, method) in cases[1:3]
             args = isnothing(drainage) ? (dem,) : (dem, drainage)
-            fast = Spread(; method = Geomorphometry.FastSweeping(), method.flow, method.threshold)
+            fast = Spread(;
+                method = Geomorphometry.FastSweeping(),
+                method.flow,
+                method.threshold,
+            )
             f = relative_elevation(args...; method = fast, cellsize = unit)
             cost = incatchment(dem, drainage, method, unit)
             ok = isfinite.(f)
             @test all(f[ok] .>= 0.9 .* cost[ok] .- 0.5)
         end
         # The relaxation stops when no cost gets lower, or warns after `limit` sweeps
-        (; stream, labels, divide, friction) = Geomorphometry._spread_setup(Spread(threshold = 50), wavy, nothing, unit)
+        (; stream, labels, divide, friction) =
+            Geomorphometry._spread_setup(Spread(threshold = 50), wavy, nothing, unit)
         cost = spread(stream, 0.0, ifelse.(divide, Inf, friction); cellsize = unit)
         sweeps = Geomorphometry._relax!(copy(cost), .!stream, labels, friction, wavy, unit)
         @test 2 < sweeps < 20
         @test_logs (:warn, r"did not converge") Geomorphometry._relax!(
-            copy(cost), .!stream, labels, friction, wavy, unit; limit = sweeps - 2,
+            copy(cost),
+            .!stream,
+            labels,
+            friction,
+            wavy,
+            unit;
+            limit = sweeps - 2,
         )
 
         # Divides lie on the side of the lower label, so they are one cell wide, and next to
         # drainage of another link. Drainage is no divide.
         labels = [1 1 2 2; 1 1 2 2; 3 3 3 3]
-        @test Geomorphometry._divides(labels, falses(3, 4), labels) == Bool[0 1 0 0; 1 1 1 1; 0 0 0 0]
+        @test Geomorphometry._divides(labels, falses(3, 4), labels) ==
+              Bool[0 1 0 0; 1 1 1 1; 0 0 0 0]
         drainage = Bool[1 0 0 0; 1 0 0 0; 0 0 0 0]
-        @test Geomorphometry._divides(labels, drainage, labels) == Bool[0 1 0 0; 0 1 1 1; 1 1 0 0]
+        @test Geomorphometry._divides(labels, drainage, labels) ==
+              Bool[0 1 0 0; 0 1 1 1; 1 1 0 0]
 
         # Cells of different catchments are not neighbours unless one is a divide (or both are
         # drainage), and every divide cell gets the cost of its cheapest step from a neighbour
@@ -454,7 +555,10 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
                 for n in Geomorphometry.neighbors(wavy, cell)
                     parts.labels[n] == parts.labels[cell] && isfinite(r[n]) || continue
                     distance = Geomorphometry.celldistance(wavy, cell, n; cellsize = cs)
-                    best = min(best, r[n] + distance * (parts.friction[cell] + parts.friction[n]) / 2)
+                    best = min(
+                        best,
+                        r[n] + distance * (parts.friction[cell] + parts.friction[n]) / 2,
+                    )
                 end
                 return best
             end
