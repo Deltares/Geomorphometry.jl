@@ -269,11 +269,12 @@ end
     Nearest(; flow=D8(), threshold=1e6)
 
 Height above the nearest drainage cell in a straight line, as method for
-[`relative_elevation`](@ref), like the relative elevation models of RiverREM. Uses an exact
-Euclidean distance transform [felzenszwalbDistanceTransformsSampled2012](@cite), also for
-cells that are not square. `flow` and `threshold` (in m²) define the drainage cells when no
-drainage mask is given. The nearest drainage cell can lie in another valley, and cells below
-it get negative values.
+[`relative_elevation`](@ref): a single-neighbour version of the interpolation in RiverREM.
+Uses an exact Euclidean distance transform [felzenszwalbDistanceTransformsSampled2012](@cite),
+also for cells that are not square. `flow` and `threshold` (in m²) define the drainage cells
+when no drainage mask is given. Drainage cells without a finite elevation are ignored, and
+`NaN` cells in the DEM give `NaN`. The nearest drainage cell can lie in another valley, and
+cells below it get negative values.
 """
 Base.@kwdef struct Nearest{F <: FlowDirectionMethod, T <: Real} <: RelativeElevationMethod
     flow::F = D8()
@@ -287,10 +288,11 @@ function _relative_elevation(m::Nearest, dem::AbstractMatrix, drainage, cellsize
     else
         drainage
     end
-    nearest = _nearest_feature(stream, cellsize)
+    nearest = _nearest_feature(stream .& isfinite.(dem), cellsize)
     output = similar(dem, promote_type(Float32, eltype(dem)))
+    T = eltype(output)
     for i in eachindex(output)
-        output[i] = iszero(nearest[i]) ? NaN : dem[i] - dem[nearest[i]]
+        output[i] = iszero(nearest[i]) ? T(NaN) : T(dem[i]) - T(dem[nearest[i]])
     end
     return output
 end

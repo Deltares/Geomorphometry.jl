@@ -191,12 +191,23 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         @test r[interior] ≈ lateral[interior]
         @test eltype(relative_elevation(Float32.(dem), stream; method = Nearest(), cellsize = unit)) ==
               Float32
-        # Drainage from the threshold
-        acc, _ = flowaccumulation(dem; method = D8(), cellsize = unit)
-        drainage = acc .>= 20
-        r = relative_elevation(dem; method = Nearest(threshold = 20), cellsize = unit)
+        # Drainage cells without elevation are ignored, and NaN cells give NaN
+        hole = copy(dem)
+        hole[15, 11] = NaN
+        r = relative_elevation(hole, stream; method = Nearest(), cellsize = unit)
+        @test isnan.(r) == isnan.(hole)
+        @test all(x -> isfinite(x) && x >= 0, r[interior .& .!isnan.(hole)])
+        # Unsigned integers are subtracted in floating point
+        dem16 = UInt16[5 5 5; 4 5 6]
+        mask16 = falses(2, 3)
+        mask16[1, 1] = true
+        @test relative_elevation(dem16, mask16; method = Nearest(), cellsize = unit) == [0 0 0; -1 0 1]
+        # Drainage from the threshold, with the flow method and cellsize of the method
+        cs2 = (2.0, 2.0)
+        drainage = flowaccumulation(dem; method = DInf(), cellsize = cs2)[1] .>= 80  # 20 cells
+        r = relative_elevation(dem; method = Nearest(flow = DInf(), threshold = 80), cellsize = cs2)
         @test any(drainage)
-        @test all(iszero, r[drainage])
+        @test iszero.(r) == drainage
         @test all(isfinite, r)
     end
 end
