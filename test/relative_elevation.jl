@@ -338,37 +338,70 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             h = relative_elevation(wavy; method = HAND(; method = flow, threshold), cellsize = unit)
             @test isnan.(r) == isnan.(h)
         end
-        # Also with a drainage mask that is wider than a flow path, or that flow paths miss
+        # A connected drainage mask is one link, also where it is wider than a flow path or flow
+        # paths miss it, so the floodplain climbs from the river.
         dem = floodplain()
-        for width in (1, 3)
+        lateral = [max(abs(j - 21) - 3, 0.0) for i in axes(dem, 1), j in axes(dem, 2)]
+        inner = falses(size(dem))
+        inner[3:(end - 2), 3:(end - 2)] .= true
+        method = Spread(threshold = 50)  # each lane drains more than the threshold
+        for width in (1, 3, 5)
             mask = [abs(j - 21) <= width ÷ 2 for i in axes(dem, 1), j in axes(dem, 2)]
-            r = relative_elevation(dem, mask; method = Spread(), cellsize = unit)
+            @test allequal(Geomorphometry._spread_setup(method, dem, mask, unit).labels[mask])
+            r = relative_elevation(dem, mask; method, cellsize = unit)
             h = relative_elevation(dem, mask; method = HAND(method = D8()), cellsize = unit)
             @test isnan.(r) == isnan.(h)
+            ok = inner .& isfinite.(r)
+            @test count(ok) > count(inner) / 3
+            @test all(abs.(r[ok] .- lateral[ok]) .<= 0.6)
         end
 
-        # A tributary with an upslope area of at least `threshold` starts its own catchment (also
-        # with a mask), so the cells beside the ridge between the branches climb from their own,
-        # low branch: not over the ridge from the steep branch.
+        # In the threshold network, a tributary with an upslope area of at least `threshold`
+        # starts its own catchment, so the cells beside the ridge between the branches climb from
+        # their own, low branch: not over the ridge from the steep branch.
         dem, stream = y_valley()
         method = Spread(threshold = 50)
-        labels = Geomorphometry._spread_setup(method, dem, stream, unit).labels
+        labels = Geomorphometry._spread_setup(method, dem, nothing, unit).labels
         @test allunique((labels[10, 21], labels[25, 11], labels[25, 31]))
-        @test length(unique(labels[stream])) == 3
-        @test allequal(Geomorphometry._spread_setup(Spread(), dem, stream, unit).labels[stream])
-        r = relative_elevation(dem, stream; method, cellsize = unit)
-        h = relative_elevation(dem, stream; method = HAND(method = D8()), cellsize = unit)
+        r = relative_elevation(dem; method, cellsize = unit)
+        h = relative_elevation(dem; method = HAND(method = D8(), threshold = 50), cellsize = unit)
         @test all(r[27:32, 22] .>= h[27:32, 22] .- 1)
 
-        # Divides lie on the side of the lower label, so they are one cell wide, and drainage
-        # neither is nor makes a divide.
+        # No cell is cheaper than its cheapest path within its own catchment: a spread from the
+        # drainage of each catchment in turn, with the other catchments impassable.
+        function incatchment(dem, drainage, method, cs)
+            (; stream, labels, friction) = Geomorphometry._spread_setup(method, dem, drainage, cs)
+            cost = fill(Inf, size(dem))
+            for label in unique(labels[stream])
+                inside = labels .== label
+                c = spread(stream .& inside, 0.0, ifelse.(inside, friction, Inf); cellsize = cs)
+                cost[inside] .= c[inside]
+            end
+            return cost
+        end
+        dem, streams, _ = two_valleys()
+        cases = Any[(dem, streams, Spread())]
+        for flow in (D8(), DInf(), FD8()), threshold in (50, 200)
+            push!(cases, (wavy, nothing, Spread(; flow, threshold)))
+        end
+        for (dem, drainage, method) in cases
+            args = isnothing(drainage) ? (dem,) : (dem, drainage)
+            r = relative_elevation(args...; method, cellsize = unit)
+            cost = incatchment(dem, drainage, method, unit)
+            ok = isfinite.(r)
+            @test all(r[ok] .>= cost[ok] .- 1.0e-9)
+        end
+
+        # Divides lie on the side of the lower label, so they are one cell wide, and next to
+        # drainage of another link. Drainage is no divide.
         labels = [1 1 2 2; 1 1 2 2; 3 3 3 3]
         @test Geomorphometry._divides(labels, falses(3, 4), labels) == Bool[0 1 0 0; 1 1 1 1; 0 0 0 0]
-        drainage = Bool[0 0 0 0; 0 0 0 0; 1 1 1 1]
-        @test Geomorphometry._divides(labels, drainage, labels) == Bool[0 1 0 0; 0 1 0 0; 0 0 0 0]
+        drainage = Bool[1 0 0 0; 1 0 0 0; 0 0 0 0]
+        @test Geomorphometry._divides(labels, drainage, labels) == Bool[0 1 0 0; 0 1 1 1; 1 1 0 0]
 
-        # Of two neighbouring cells of different catchments (not drainage), one is a divide, and
-        # every divide cell gets the cost of its cheapest step from a neighbour.
+        # Cells of different catchments are not neighbours unless one is a divide (or both are
+        # drainage), and every divide cell gets the cost of its cheapest step from a neighbour
+        # in the same catchment.
         cs = (2.0, 3.0)
         C = CartesianIndices(wavy)
         for flow in (D8(), DInf(), FD8())
@@ -379,14 +412,14 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             function separated(cell)
                 passable[cell] || return true
                 return all(Geomorphometry.neighbors(wavy, cell)) do n
-                    !passable[n] || parts.labels[n] == parts.labels[cell]
+                    parts.divide[n] || parts.labels[n] == parts.labels[cell]
                 end
             end
             @test all(separated, C)
             function cheapest(cell)
                 best = Inf
                 for n in Geomorphometry.neighbors(wavy, cell)
-                    isfinite(r[n]) || continue
+                    parts.labels[n] == parts.labels[cell] && isfinite(r[n]) || continue
                     distance = Geomorphometry.celldistance(wavy, cell, n; cellsize = cs)
                     best = min(best, r[n] + distance * (parts.friction[cell] + parts.friction[n]) / 2)
                 end

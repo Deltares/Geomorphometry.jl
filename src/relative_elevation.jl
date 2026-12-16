@@ -396,21 +396,21 @@ path costs at least the height it climbs, and exactly that along the steepest as
 nodata, where the slope is undefined, the friction is the rise over run to the steepest finite
 neighbour.
 
-Water does not flow over a ridge into the next valley, so paths do not cross the divides
-between the catchments of the stream links. The flow directions of `flow` define the
+Water does not flow over a ridge into the next valley, so the cost of a cell comes from paths
+within the catchment of its link of the drainage. The flow directions of `flow` define the
 catchments: each cell drains through its receiver with the largest flow accumulation among
-those whose flow reaches drainage. Without a drainage mask, the drainage cells are the cells
-with an upslope area of at least `threshold` (in m²), extended downstream along the dominant
-receiver as for [`HAND`](@ref). A new link starts where at least two tributaries with an
-upslope area of at least `threshold` join, also with a drainage mask. Drainage cells without a
-finite elevation are ignored.
+those whose flow reaches drainage. With a drainage mask, each connected part of the mask is one
+link, and `threshold` is not used. Without one, the drainage cells are the cells with an
+upslope area of at least `threshold` (in m²), extended downstream along the dominant receiver
+as for [`HAND`](@ref), and a new link starts where at least two tributaries with an upslope
+area of at least `threshold` join. Drainage cells without a finite elevation are ignored.
 
-Divide cells, and cells that the divides cut off from the drainage, get the cost of their
-cheapest step from a neighbour. The first step from a drainage cell averages the friction of
-both cells, so cells next to the drainage are lower by about half their slope times the cell
-size. Cells whose flow leaves the grid without reaching drainage are `NaN`, as for
-[`HAND`](@ref): this includes most cells along the grid border, as each border cell is its own
-outlet.
+The divides between the catchments are impassable for the spread. Divide cells, and cells that
+the divides cut off from the drainage, get the cost of their cheapest step from a neighbour in
+the same catchment. The first step from a drainage cell averages the friction of both cells, so
+cells next to the drainage are lower by about half their slope times the cell size. Cells whose
+flow leaves the grid without reaching drainage are `NaN`, as for [`HAND`](@ref): this includes
+most cells along the grid border, as each border cell is its own outlet.
 """
 Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real} <:
                    RelativeElevationMethod
@@ -420,11 +420,11 @@ Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real
 end
 
 function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
-    (; stream, divide, drained, friction) = _spread_setup(m, dem, drainage, cellsize)
+    (; stream, labels, divide, friction) = _spread_setup(m, dem, drainage, cellsize)
     blocked = copy(friction)
-    blocked[divide .| .!drained] .= Inf
+    blocked[divide] .= Inf
     cost = spread(stream, 0.0, blocked; method = m.method, cellsize)
-    _reach!(cost, drained .& .!isfinite.(cost), friction, dem, cellsize)
+    _reach!(cost, .!isfinite.(cost) .& isfinite.(dem), labels, friction, dem, cellsize)
     output = similar(dem, promote_type(Float32, eltype(dem)))
     T = eltype(output)
     for i in eachindex(output)
@@ -433,8 +433,7 @@ function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
     return output
 end
 
-# The drainage cells, the catchment label of each cell, the divide cells, the cells of
-# catchments with drainage, and the slope friction.
+# The drainage cells, the catchment label of each cell, the divide cells and the slope friction.
 function _spread_setup(m::Spread, dem, drainage, cellsize)
     acc, flowdirs = flowaccumulation(dem; method = m.flow, cellsize)
     R = eachcell(dem)
@@ -448,15 +447,19 @@ function _spread_setup(m::Spread, dem, drainage, cellsize)
     end
     stream = network .& isfinite.(dem)
     receiver = _link_receivers(flowdirs, acc, stream, order, R, L, cellsize)
-    area = _tree_area(dem, order, receiver, R, cellsize)
-    labels = _link_catchments(stream, order, receiver, area, m.threshold)
+    links = if isnothing(drainage)
+        area = _tree_area(dem, order, receiver, R, cellsize)
+        _network_links(stream, order, receiver, area, m.threshold)
+    else
+        _mask_links(stream, dem, R, L)
+    end
+    labels = _link_catchments(stream, order, receiver, links)
     filled = similar(dem, promote_type(Float32, eltype(dem)))
     _fill_flow_depressions!(filled, order, flowdirs, R, dem, cellsize)
     return (;
         stream,
         labels,
         divide = _divides(labels, stream, dem),
-        drained = _drained(labels, stream),
         friction = _slopefriction(filled, cellsize),
     )
 end
@@ -492,27 +495,62 @@ function _tree_area(dem, order, receiver, R, cellsize)
     return area
 end
 
-# Label the catchment of each stream link. Every cell joins the link of its receiver. A stream
-# cell continues the link of the first stream cell downstream, skipping gaps in the drainage.
-# A link starts at a stream cell without stream downstream, and at each of at least two stream
-# donors with an upslope `area` of at least `minarea` that join.
-function _link_catchments(stream, order, receiver, area, minarea)
-    below = zeros(Int, length(receiver))  # first stream cell downstream, 0 if none
+# Link of each drainage cell of a threshold network (0 elsewhere). A drainage cell continues the
+# link of the first drainage cell downstream. A link starts at a drainage cell without drainage
+# downstream, and at each of at least two drainage donors with an upslope `area` of at least
+# `minarea` that join.
+function _network_links(stream, order, receiver, area, minarea)
+    below = zeros(Int, length(receiver))  # first drainage cell downstream, 0 if none
     for i in order  # receivers first
         d = receiver[i]
         d > 0 && (below[i] = stream[d] ? d : below[d])
     end
-    tributaries = zeros(Int, length(receiver))
+    tributaries = zeros(UInt8, length(receiver))  # counted up to 2
     for i in eachindex(receiver)
-        stream[i] && below[i] > 0 && area[i] >= minarea && (tributaries[below[i]] += 1)
+        s = below[i]
+        stream[i] && s > 0 && area[i] >= minarea && tributaries[s] < 2 && (tributaries[s] += 1)
     end
-    labels = similar(stream, Int)
+    links = zeros(Int, length(receiver))
     next = 0
     for i in order
+        stream[i] || continue
+        s = below[i]
+        split = s == 0 || (tributaries[s] > 1 && area[i] >= minarea)
+        links[i] = split ? (next += 1) : links[s]
+    end
+    return links
+end
+
+# Link of each drainage cell of a mask (0 elsewhere): each 8-connected part of the mask.
+function _mask_links(stream, dem, R, L)
+    links = zeros(Int, length(R))
+    next = 0
+    stack = Int[]
+    for i in eachindex(links)
+        (stream[i] && iszero(links[i])) || continue
+        links[i] = (next += 1)
+        push!(stack, i)
+        while !isempty(stack)
+            j = pop!(stack)
+            for neighbor in neighbors(dem, R[j])
+                k = L[neighbor]
+                (stream[k] && iszero(links[k])) || continue
+                links[k] = next
+                push!(stack, k)
+            end
+        end
+    end
+    return links
+end
+
+# Label the catchment of each link: drainage cells have the label of their link, and every other
+# cell joins the catchment of its receiver. An outlet without drainage starts its own catchment.
+function _link_catchments(stream, order, receiver, links)
+    labels = similar(stream, Int)
+    next = maximum(links; init = 0)
+    for i in order  # receivers first
         if stream[i]
-            s = below[i]
-            split = s == 0 || (tributaries[s] > 1 && area[i] >= minarea)
-            labels[i] = split ? (next += 1) : labels[s]
+            labels[i] = links[i]
         else
             d = receiver[i]
             labels[i] = d == 0 ? (next += 1) : labels[d]
@@ -521,29 +559,22 @@ function _link_catchments(stream, order, receiver, area, minarea)
     return labels
 end
 
-# Cells (not drainage) next to a cell (not drainage) with a higher label. Of two neighbouring
-# cells of different catchments, at least one is drainage or a divide.
+# Cells (not drainage) next to drainage of another link, or next to a cell (not drainage) with a
+# higher label. Of two neighbouring cells of different catchments, one is a divide, or both are
+# drainage.
 function _divides(labels, stream, dem)
     divide = falses(size(dem))
     for cell in CartesianIndices(dem)
         stream[cell] && continue
         for neighbor in neighbors(dem, cell)
-            if !stream[neighbor] && labels[neighbor] > labels[cell]
+            label = labels[neighbor]
+            if stream[neighbor] ? label != labels[cell] : label > labels[cell]
                 divide[cell] = true
                 break
             end
         end
     end
     return divide
-end
-
-# Cells of catchments with drainage.
-function _drained(labels, stream)
-    haslink = falses(maximum(labels))
-    for i in eachindex(stream)
-        stream[i] && (haslink[labels[i]] = true)
-    end
-    return map(label -> haslink[label], labels)
 end
 
 # Rise over run of the filled DEM: from the slope, or to the steepest finite neighbour where the
@@ -573,16 +604,16 @@ function _steepest_rise(filled, cell, cellsize)
     return isfinite(rise) ? rise : 1.0
 end
 
-# Give the `unreached` cells the cost of their cheapest step from a neighbour, repeated until
-# none gets cheaper.
-function _reach!(output, unreached, friction, dem, cellsize)
+# Give the `unreached` cells the cost of their cheapest step from a neighbour in the same
+# catchment, repeated until none gets cheaper.
+function _reach!(output, unreached, labels, friction, dem, cellsize)
     cells = findall(unreached)
     changed = true
     while changed
         changed = false
         for cell in cells
             for neighbor in neighbors(dem, cell)
-                isfinite(output[neighbor]) || continue
+                labels[neighbor] == labels[cell] && isfinite(output[neighbor]) || continue
                 distance = celldistance(dem, cell, neighbor; cellsize)
                 value = output[neighbor] + distance * (friction[cell] + friction[neighbor]) / 2
                 if value < output[cell]
