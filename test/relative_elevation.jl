@@ -28,4 +28,33 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             cellsize = (1, 1),
         )
     end
+
+    # Smooth test surface without flats
+    x = range(0, 6π; length = 120)
+    y = range(0, 4π; length = 90)
+    wavy = [50 + 10sin(a) * cos(b / 2) + 0.3a + 0.2b for a in x, b in y]
+    unit = (1.0, 1.0)
+
+    @testset "receivers from a direction field" begin
+        for flow in (D8(), DInf(), FD8())
+            acc, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
+            R = Geomorphometry.eachcell(wavy)
+            L = Geomorphometry._linearindices(wavy)
+            order = Geomorphometry._receiver_order(wavy, flowdirs, R, L, unit)
+            dominant = Geomorphometry._dominant_receivers(flowdirs, acc, R, L, unit)
+            @test length(order) == length(wavy)
+            position = zeros(Int, length(wavy))
+            position[order] .= eachindex(order)
+            receivers = Vector{eltype(R)}(undef, 8)
+            # Every cell comes after its receivers, and the dominant receiver is the
+            # receiver with the largest accumulation.
+            @test all(eachindex(wavy)) do i
+                k = Geomorphometry._receivers!(receivers, flowdirs[i], R[i], unit)
+                k == 0 && return dominant[i] == 0
+                indices = [L[receivers[q]] for q in 1:k]
+                all(j -> position[j] < position[i], indices) &&
+                    dominant[i] in indices && acc[dominant[i]] == maximum(acc[indices])
+            end
+        end
+    end
 end

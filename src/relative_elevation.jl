@@ -93,3 +93,73 @@ end
 
 (method::RelativeElevationMethod)(dem, args...; cellsize = cellsize(dem)) =
     relative_elevation(dem, args...; method, cellsize)
+
+function _linearindices(dem)
+    L = similar(dem, Int)
+    L .= LinearIndices(dem)
+    return L
+end
+
+# Store the receivers of `cell` in `receivers` and return their number.
+function _receivers!(receivers, flowdir, cell, cellsize)
+    ispit(flowdir) && return 0
+    RelativeIndex = typeof(cell - cell)
+    k = 0
+    for relative in _relativeindices(RelativeIndex, flowdir, cell, cellsize)
+        k += 1
+        receivers[k] = cell + relative
+    end
+    return k
+end
+
+# Linear index of the receiver with the largest flow accumulation, 0 for outlets.
+function _dominant_receivers(flowdirs, acc, R, L, cellsize)
+    dominant = zeros(Int, length(R))
+    receivers = Vector{eltype(R)}(undef, 8)
+    for i in eachindex(dominant)
+        k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
+        k == 0 && continue
+        best = L[receivers[1]]
+        for q in 2:k
+            j = L[receivers[q]]
+            acc[j] > acc[best] && (best = j)
+        end
+        dominant[i] = best
+    end
+    return dominant
+end
+
+# Linear indices in an order in which every cell comes after all of its receivers.
+function _receiver_order(dem, flowdirs, R, L, cellsize)
+    n = length(R)
+    pending = zeros(Int8, n)
+    queue = Vector{Int}(undef, n)
+    receivers = Vector{eltype(R)}(undef, 8)
+    tail = 0
+    for i in 1:n
+        pending[i] = _receivers!(receivers, flowdirs[i], R[i], cellsize)
+        if iszero(pending[i])
+            tail += 1
+            queue[tail] = i
+        end
+    end
+    head = 0
+    while head < tail
+        head += 1
+        cell = R[queue[head]]
+        for neighbor in neighbors(dem, cell)
+            j = L[neighbor]
+            pending[j] > 0 || continue
+            k = _receivers!(receivers, flowdirs[j], neighbor, cellsize)
+            for q in 1:k
+                receivers[q] == cell || continue
+                pending[j] -= 1
+                if iszero(pending[j])
+                    tail += 1
+                    queue[tail] = j
+                end
+            end
+        end
+    end
+    return resize!(queue, tail)
+end
