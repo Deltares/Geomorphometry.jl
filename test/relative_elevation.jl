@@ -72,15 +72,15 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         @test_throws ErrorException Geomorphometry._receiver_order(dem, outside, R, L, (1, 1))
     end
 
-    # V-shaped valley draining to the outlet (1, c), with a high rim around it.
-    function rimmed_valley(; n = 31, m = 21, c = 11)
-        dem = [abs(j - c) + 0.01 * (i - 1) for i in 1:n, j in 1:m]
+    # V-shaped valley (`side` and `down` slopes) draining to the outlet (1, c), with a high rim.
+    function rimmed_valley(; n = 31, m = 21, c = 11, side = 1.0, down = 0.01)
+        dem = [side * abs(j - c) + down * (i - 1) for i in 1:n, j in 1:m]
         for i in 1:n, j in 1:m
             onrim = i == 1 || i == n || j == 1 || j == m
             onrim && !(i == 1 && j == c) && (dem[i, j] += 100)
         end
         stream = [j == c for i in 1:n, j in 1:m]
-        lateral = [Float64(abs(j - c)) for i in 1:n, j in 1:m]
+        lateral = [side * abs(j - c) for i in 1:n, j in 1:m]
         interior = falses(n, m)
         interior[2:(end - 1), 2:(end - 1)] .= true
         return dem, stream, lateral, interior
@@ -227,6 +227,39 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         return dem, streams, profile
     end
 
+    # Y-shaped valley with 1:1 side slopes and a high rim: a stem from the outlet (1, 21) up to
+    # the confluence (15, 21), a gentle branch up to the left and a steep branch up to the right.
+    function y_valley(; n = 41)
+        floor = [((i, 21), 0.01 * (i - 1)) for i in 1:15]
+        for t in 1:18
+            push!(floor, ((15 + t, 21 - t), 0.14 + 0.01 * t), ((15 + t, 21 + t), 0.14 + 0.5 * t))
+        end
+        dem = [minimum(z + hypot(i - p[1], j - p[2]) for (p, z) in floor) for i in 1:n, j in 1:n]
+        for i in 1:n, j in 1:n
+            onrim = i == 1 || i == n || j == 1 || j == n
+            onrim && !(i == 1 && j == 21) && (dem[i, j] += 100)
+        end
+        stream = falses(n, n)
+        for (p, _) in floor
+            stream[p...] = true
+        end
+        return dem, stream
+    end
+
+    # Valley with a flat floor 7 cells wide, sloping 0.1% (with a little noise) to the outlets
+    # (1, 20:22), with 1:1 side slopes and a high rim.
+    function floodplain(; n = 61, m = 41, c = 21)
+        dem = [
+            max(abs(j - c) - 3, 0) + 0.001 * (i - 1) + 0.001 * (1 + sin(7.3i + 3.1j)) for
+            i in 1:n, j in 1:m
+        ]
+        for i in 1:n, j in 1:m
+            onrim = i == 1 || i == n || j == 1 || j == m
+            onrim && !(i == 1 && abs(j - c) <= 1) && (dem[i, j] += 100)
+        end
+        return dem
+    end
+
     @testset "Spread" begin
         # tan(slope) friction: the height climbed, within half a cell of relief
         dem, stream, lateral, _ = rimmed_valley()
@@ -234,6 +267,9 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         inner = falses(size(dem))
         inner[3:(end - 2), 3:(end - 2)] .= true
         @test all(iszero, s[stream])
+        @test all(abs.(s[inner] .- lateral[inner]) .<= 0.6)
+        # The friction is per metre, so other cell sizes climb the same height
+        s = relative_elevation(dem, stream; method = Spread(), cellsize = (2.0, -3.0))
         @test all(abs.(s[inner] .- lateral[inner]) .<= 0.6)
 
         # Column 26 drains to the low valley: its height above that stream (9.1), not the
@@ -286,5 +322,79 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         h = relative_elevation(hole, stream; method = Spread(), cellsize = unit)
         @test isnan(h[15, 11])
         @test all(iszero, h[stream .& .!isnan.(hole)])
+        # Cells next to nodata climb at the rise over run to their finite neighbours
+        dem, stream, lateral, _ = rimmed_valley(; n = 41, m = 31, c = 16, side = 0.05, down = 0.001)
+        dem[20:21, 20:21] .= NaN
+        h = relative_elevation(dem, stream; method = Spread(), cellsize = unit)
+        ring = falses(size(dem))
+        ring[19:22, 19:22] .= true
+        ring[20:21, 20:21] .= false
+        @test all(abs.(h[ring] .- lateral[ring]) .<= 0.03)
+
+        # Catchments follow the flow to the drainage, so cells are NaN where HAND is NaN: where
+        # the flow leaves the grid without reaching drainage.
+        for flow in (D8(), DInf(), FD8()), threshold in (50, 200)
+            r = relative_elevation(wavy; method = Spread(; flow, threshold), cellsize = unit)
+            h = relative_elevation(wavy; method = HAND(; method = flow, threshold), cellsize = unit)
+            @test isnan.(r) == isnan.(h)
+        end
+        # Also with a drainage mask that is wider than a flow path, or that flow paths miss
+        dem = floodplain()
+        for width in (1, 3)
+            mask = [abs(j - 21) <= width ÷ 2 for i in axes(dem, 1), j in axes(dem, 2)]
+            r = relative_elevation(dem, mask; method = Spread(), cellsize = unit)
+            h = relative_elevation(dem, mask; method = HAND(method = D8()), cellsize = unit)
+            @test isnan.(r) == isnan.(h)
+        end
+
+        # A tributary with an upslope area of at least `threshold` starts its own catchment (also
+        # with a mask), so the cells beside the ridge between the branches climb from their own,
+        # low branch: not over the ridge from the steep branch.
+        dem, stream = y_valley()
+        method = Spread(threshold = 50)
+        labels = Geomorphometry._spread_setup(method, dem, stream, unit).labels
+        @test allunique((labels[10, 21], labels[25, 11], labels[25, 31]))
+        @test length(unique(labels[stream])) == 3
+        @test allequal(Geomorphometry._spread_setup(Spread(), dem, stream, unit).labels[stream])
+        r = relative_elevation(dem, stream; method, cellsize = unit)
+        h = relative_elevation(dem, stream; method = HAND(method = D8()), cellsize = unit)
+        @test all(r[27:32, 22] .>= h[27:32, 22] .- 1)
+
+        # Divides lie on the side of the lower label, so they are one cell wide, and drainage
+        # neither is nor makes a divide.
+        labels = [1 1 2 2; 1 1 2 2; 3 3 3 3]
+        @test Geomorphometry._divides(labels, falses(3, 4), labels) == Bool[0 1 0 0; 1 1 1 1; 0 0 0 0]
+        drainage = Bool[0 0 0 0; 0 0 0 0; 1 1 1 1]
+        @test Geomorphometry._divides(labels, drainage, labels) == Bool[0 1 0 0; 0 1 0 0; 0 0 0 0]
+
+        # Of two neighbouring cells of different catchments (not drainage), one is a divide, and
+        # every divide cell gets the cost of its cheapest step from a neighbour.
+        cs = (2.0, 3.0)
+        C = CartesianIndices(wavy)
+        for flow in (D8(), DInf(), FD8())
+            method = Spread(; flow, threshold = 600)  # 100 cells
+            parts = Geomorphometry._spread_setup(method, wavy, nothing, cs)
+            r = relative_elevation(wavy; method, cellsize = cs)
+            passable = .!parts.stream .& .!parts.divide
+            function separated(cell)
+                passable[cell] || return true
+                return all(Geomorphometry.neighbors(wavy, cell)) do n
+                    !passable[n] || parts.labels[n] == parts.labels[cell]
+                end
+            end
+            @test all(separated, C)
+            function cheapest(cell)
+                best = Inf
+                for n in Geomorphometry.neighbors(wavy, cell)
+                    isfinite(r[n]) || continue
+                    distance = Geomorphometry.celldistance(wavy, cell, n; cellsize = cs)
+                    best = min(best, r[n] + distance * (parts.friction[cell] + parts.friction[n]) / 2)
+                end
+                return best
+            end
+            divides = filter(cell -> parts.divide[cell] && isfinite(r[cell]), C)
+            @test length(divides) > 100
+            @test all(cell -> r[cell] ≈ cheapest(cell), divides)
+        end
     end
 end

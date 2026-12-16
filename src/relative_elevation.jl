@@ -387,20 +387,30 @@ end
 
 Relative elevation as the friction distance ([`spread`](@ref)) from the drainage cells, as
 method for [`relative_elevation`](@ref), with spread `method` [`Tomlin`](@ref),
-[`Eastman`](@ref) or [`FastSweeping`](@ref) [tomlin1983digital](@cite).
+[`Eastman`](@ref) or [`FastSweeping`](@ref) [tomlin1983digital](@cite). `FastSweeping` needs
+`import Eikonal` (or `using`) and square cells. `Eastman` needs enough iterations to go around
+the divides, such as `Eastman(iterations = 50)`.
 
 The friction is the tangent of the slope (rise over run) of the depression-filled DEM, so a
-path costs at least the height it climbs, and exactly that along the steepest ascent. Water
-does not flow over a ridge into the next valley, so the divides between the catchments of the
-stream links are impassable. `flow` and `threshold` (in m²) define the stream network and its
-catchments; as for [`HAND`](@ref), the network is extended downstream along the dominant
-receiver of each stream cell. A drainage mask replaces the network. Drainage cells without a
-finite elevation are ignored. Divide cells get the cost of their cheapest step from a
+path costs at least the height it climbs, and exactly that along the steepest ascent. Next to
+nodata, where the slope is undefined, the friction is the rise over run to the steepest finite
 neighbour.
 
-The first step from a drainage cell averages the friction of both cells, so cells next to the
-drainage are lower by about half their slope times the cell size. Cells that are not reached,
-such as catchments that leave the grid without drainage, are `NaN`.
+Water does not flow over a ridge into the next valley, so paths do not cross the divides
+between the catchments of the stream links. The flow directions of `flow` define the
+catchments: each cell drains through its receiver with the largest flow accumulation among
+those whose flow reaches drainage. Without a drainage mask, the drainage cells are the cells
+with an upslope area of at least `threshold` (in m²), extended downstream along the dominant
+receiver as for [`HAND`](@ref). A new link starts where at least two tributaries with an
+upslope area of at least `threshold` join, also with a drainage mask. Drainage cells without a
+finite elevation are ignored.
+
+Divide cells, and cells that the divides cut off from the drainage, get the cost of their
+cheapest step from a neighbour. The first step from a drainage cell averages the friction of
+both cells, so cells next to the drainage are lower by about half their slope times the cell
+size. Cells whose flow leaves the grid without reaching drainage are `NaN`, as for
+[`HAND`](@ref): this includes most cells along the grid border, as each border cell is its own
+outlet.
 """
 Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real} <:
                    RelativeElevationMethod
@@ -410,25 +420,11 @@ Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real
 end
 
 function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
-    acc, flowdirs = flowaccumulation(dem; method = m.flow, cellsize)
-    R = eachcell(dem)
-    L = _linearindices(dem)
-    order = _receiver_order(dem, flowdirs, R, L, cellsize)
-    dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
-    network = if isnothing(drainage)
-        _burn_dominant!(_threshold_network(acc, m.threshold), order, dominant)
-    else
-        drainage
-    end
-    stream = network .& isfinite.(dem)
-    labels = _link_catchments(stream, order, dominant)
-    divide = _divides(labels, stream, dem)
-
-    slopefriction = _slopefriction(filldepressions(dem), cellsize)
-    friction = copy(slopefriction)
-    friction[divide] .= Inf
-    cost = spread(stream, 0.0, friction; method = m.method, cellsize)
-    _reach_divides!(cost, divide, slopefriction, dem, cellsize)
+    (; stream, divide, drained, friction) = _spread_setup(m, dem, drainage, cellsize)
+    blocked = copy(friction)
+    blocked[divide .| .!drained] .= Inf
+    cost = spread(stream, 0.0, blocked; method = m.method, cellsize)
+    _reach!(cost, drained .& .!isfinite.(cost), friction, dem, cellsize)
     output = similar(dem, promote_type(Float32, eltype(dem)))
     T = eltype(output)
     for i in eachindex(output)
@@ -437,51 +433,102 @@ function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
     return output
 end
 
-# Rise over run of the filled DEM; impassable outside the data, 1 where the slope is undefined.
-function _slopefriction(filled, cellsize)
-    s = slope(filled; cellsize)
-    friction = similar(filled, Float64)
-    for i in eachindex(friction)
-        friction[i] = if !isfinite(filled[i])
-            Inf
-        elseif isfinite(s[i])
-            tand(min(s[i], 89.9)) + 1.0e-5
-        else
-            1.0
-        end
+# The drainage cells, the catchment label of each cell, the divide cells, the cells of
+# catchments with drainage, and the slope friction.
+function _spread_setup(m::Spread, dem, drainage, cellsize)
+    acc, flowdirs = flowaccumulation(dem; method = m.flow, cellsize)
+    R = eachcell(dem)
+    L = _linearindices(dem)
+    order = _receiver_order(dem, flowdirs, R, L, cellsize)
+    network = if isnothing(drainage)
+        dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
+        _burn_dominant!(_threshold_network(acc, m.threshold), order, dominant)
+    else
+        drainage
     end
-    return friction
+    stream = network .& isfinite.(dem)
+    receiver = _link_receivers(flowdirs, acc, stream, order, R, L, cellsize)
+    area = _tree_area(dem, order, receiver, R, cellsize)
+    labels = _link_catchments(stream, order, receiver, area, m.threshold)
+    filled = similar(dem, promote_type(Float32, eltype(dem)))
+    _fill_flow_depressions!(filled, order, flowdirs, R, dem, cellsize)
+    return (;
+        stream,
+        labels,
+        divide = _divides(labels, stream, dem),
+        drained = _drained(labels, stream),
+        friction = _slopefriction(filled, cellsize),
+    )
 end
 
-# Label the catchment of each stream link. A link starts at an outlet or where streams join.
-function _link_catchments(stream, order, dominant)
-    inflow = zeros(Int8, length(dominant))
-    for i in eachindex(dominant)
-        d = dominant[i]
-        stream[i] && d > 0 && stream[d] && (inflow[d] += 1)
+# Linear index of the receiver through which each cell joins a catchment: the receiver with the
+# largest flow accumulation among those whose flow reaches drainage, or else among all (0 for
+# outlets). This is the dominant receiver for flow directions with a single receiver.
+function _link_receivers(flowdirs, acc, stream, order, R, L, cellsize)
+    reaches = falses(length(R))
+    receiver = zeros(Int, length(R))
+    receivers = Vector{eltype(R)}(undef, _MAX_RECEIVERS)
+    for i in order  # receivers first
+        k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
+        best = draining = 0
+        for q in 1:k
+            j = L[receivers[q]]
+            (best == 0 || acc[j] > acc[best]) && (best = j)
+            reaches[j] && (draining == 0 || acc[j] > acc[draining]) && (draining = j)
+        end
+        receiver[i] = draining > 0 ? draining : best
+        reaches[i] = stream[i] || draining > 0
+    end
+    return receiver
+end
+
+# Upslope area (m²) along a single receiver per cell, so that the areas form a tree.
+function _tree_area(dem, order, receiver, R, cellsize)
+    area = [Float64(cellarea(dem, cell; cellsize)) for cell in R]
+    for i in Iterators.reverse(order)  # donors first
+        d = receiver[i]
+        d > 0 && (area[d] += area[i])
+    end
+    return area
+end
+
+# Label the catchment of each stream link. Every cell joins the link of its receiver. A stream
+# cell continues the link of the first stream cell downstream, skipping gaps in the drainage.
+# A link starts at a stream cell without stream downstream, and at each of at least two stream
+# donors with an upslope `area` of at least `minarea` that join.
+function _link_catchments(stream, order, receiver, area, minarea)
+    below = zeros(Int, length(receiver))  # first stream cell downstream, 0 if none
+    for i in order  # receivers first
+        d = receiver[i]
+        d > 0 && (below[i] = stream[d] ? d : below[d])
+    end
+    tributaries = zeros(Int, length(receiver))
+    for i in eachindex(receiver)
+        stream[i] && below[i] > 0 && area[i] >= minarea && (tributaries[below[i]] += 1)
     end
     labels = similar(stream, Int)
-    fill!(labels, 0)
     next = 0
-    for i in order  # receivers first
-        d = dominant[i]
-        if d == 0 || (stream[i] && (!stream[d] || inflow[d] > 1))
-            next += 1
-            labels[i] = next
+    for i in order
+        if stream[i]
+            s = below[i]
+            split = s == 0 || (tributaries[s] > 1 && area[i] >= minarea)
+            labels[i] = split ? (next += 1) : labels[s]
         else
-            labels[i] = labels[d]
+            d = receiver[i]
+            labels[i] = d == 0 ? (next += 1) : labels[d]
         end
     end
     return labels
 end
 
-# Cells (not drainage) next to a cell of another catchment.
+# Cells (not drainage) next to a cell (not drainage) with a higher label. Of two neighbouring
+# cells of different catchments, at least one is drainage or a divide.
 function _divides(labels, stream, dem)
     divide = falses(size(dem))
     for cell in CartesianIndices(dem)
         stream[cell] && continue
         for neighbor in neighbors(dem, cell)
-            if labels[neighbor] != labels[cell]
+            if !stream[neighbor] && labels[neighbor] > labels[cell]
                 divide[cell] = true
                 break
             end
@@ -490,20 +537,61 @@ function _divides(labels, stream, dem)
     return divide
 end
 
-# Divide cells cannot be crossed, but get the cost of the cheapest step from a neighbour.
-function _reach_divides!(output, divide, friction, dem, cellsize)
-    δx, δy = abs.(cellsize)
-    for cell in CartesianIndices(dem)
-        divide[cell] || continue
-        best = oftype(output[cell], Inf)
-        for neighbor in neighbors(dem, cell)
-            divide[neighbor] && continue
-            isfinite(output[neighbor]) || continue
-            a, b = Tuple(cell - neighbor)
-            step = hypot(a * δx, b * δy) * (friction[cell] + friction[neighbor]) / 2
-            best = min(best, output[neighbor] + step)
+# Cells of catchments with drainage.
+function _drained(labels, stream)
+    haslink = falses(maximum(labels))
+    for i in eachindex(stream)
+        stream[i] && (haslink[labels[i]] = true)
+    end
+    return map(label -> haslink[label], labels)
+end
+
+# Rise over run of the filled DEM: from the slope, or to the steepest finite neighbour where the
+# slope is undefined (next to nodata), or 1 without finite neighbours. Impassable outside the data.
+function _slopefriction(filled, cellsize)
+    s = slope(filled; cellsize)
+    friction = similar(filled, Float64)
+    for cell in CartesianIndices(filled)
+        friction[cell] = if !isfinite(filled[cell])
+            Inf
+        elseif isfinite(s[cell])
+            tand(min(s[cell], 89.9)) + 1.0e-5
+        else
+            _steepest_rise(filled, cell, cellsize) + 1.0e-5
         end
-        output[cell] = best
+    end
+    return friction
+end
+
+function _steepest_rise(filled, cell, cellsize)
+    rise = -Inf
+    for neighbor in neighbors(filled, cell)
+        isfinite(filled[neighbor]) || continue
+        distance = celldistance(filled, cell, neighbor; cellsize)
+        rise = max(rise, abs(filled[neighbor] - filled[cell]) / distance)
+    end
+    return isfinite(rise) ? rise : 1.0
+end
+
+# Give the `unreached` cells the cost of their cheapest step from a neighbour, repeated until
+# none gets cheaper.
+function _reach!(output, unreached, friction, dem, cellsize)
+    cells = findall(unreached)
+    changed = true
+    while changed
+        changed = false
+        for cell in cells
+            for neighbor in neighbors(dem, cell)
+                isfinite(output[neighbor]) || continue
+                distance = celldistance(dem, cell, neighbor; cellsize)
+                value = output[neighbor] + distance * (friction[cell] + friction[neighbor]) / 2
+                if value < output[cell]
+                    output[cell] = value
+                    changed = true
+                end
+            end
+        end
+        reverse!(cells)  # sweep in alternating directions
     end
     return output
 end
