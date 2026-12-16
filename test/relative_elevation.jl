@@ -210,4 +210,83 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         @test iszero.(r) == drainage
         @test all(isfinite, r)
     end
+
+    # Two valleys (floors 0 and 5, ridge of 10 at column 28) sloping 1% to the outlets
+    # (1, 6) and (1, 36), with a high rim elsewhere.
+    function two_valleys(; n = 21)
+        profile = [
+            j <= 6 ? 6.0 - j : j <= 28 ? 10 * (j - 6) / 22 :
+            j <= 36 ? 10 - 5 * (j - 28) / 8 : 5.0 + (j - 36) for j in 1:41
+        ]
+        dem = [profile[j] + 0.01 * (i - 1) for i in 1:n, j in 1:41]
+        for i in 1:n, j in 1:41
+            onrim = i == 1 || i == n || j == 1 || j == 41
+            onrim && !(i == 1 && (j == 6 || j == 36)) && (dem[i, j] += 100)
+        end
+        streams = [j == 6 || j == 36 for i in 1:n, j in 1:41]
+        return dem, streams, profile
+    end
+
+    @testset "Spread" begin
+        # tan(slope) friction: the height climbed, within half a cell of relief
+        dem, stream, lateral, _ = rimmed_valley()
+        s = relative_elevation(dem, stream; method = Spread(), cellsize = unit)
+        inner = falses(size(dem))
+        inner[3:(end - 2), 3:(end - 2)] .= true
+        @test all(iszero, s[stream])
+        @test all(abs.(s[inner] .- lateral[inner]) .<= 0.6)
+
+        # Column 26 drains to the low valley: its height above that stream (9.1), not the
+        # cheaper climb over the ridge from the high valley (5.9).
+        dem, streams, profile = two_valleys()
+        r = relative_elevation(dem, streams; method = Spread(), cellsize = unit)
+        @test all(abs.(r[3:19, 26] .- profile[26]) .<= 0.6)
+        @test all(isfinite, r[2:(end - 1), 2:(end - 1)])  # divide cells get a value too
+
+        # Only the friction changes, so any spread method works
+        f = relative_elevation(
+            dem,
+            streams;
+            method = Spread(method = Geomorphometry.FastSweeping()),
+            cellsize = unit,
+        )
+        inner = falses(size(dem))
+        inner[3:(end - 2), 3:(end - 2)] .= true
+        @test isapprox(f[inner], r[inner]; rtol = 0.1)
+        e = relative_elevation(
+            dem,
+            streams;
+            method = Spread(method = Eastman(iterations = 50)),
+            cellsize = unit,
+        )
+        @test isapprox(e[inner], r[inner]; rtol = 0.1)
+        # Eastman finds the exact friction distance. Tomlin overestimates a few cells, as its
+        # queue does not lower the priority of a cell that is already queued (src/spread.jl).
+        @test all(e[inner] .<= r[inner] .+ 1.0e-9)
+        @test_broken maximum(abs.(e[inner] .- r[inner])) <= 1.0e-6
+
+        # The result type follows the DEM
+        @test eltype(r) == Float64
+        @test eltype(relative_elevation(Float32.(dem), streams; method = Spread(), cellsize = unit)) ==
+              Float32
+
+        # Drainage from the threshold: only the drainage cells cost nothing
+        network = flowaccumulation(dem; method = D8(), cellsize = unit)[1] .>= 20
+        t = relative_elevation(dem; method = Spread(threshold = 20), cellsize = unit)
+        @test any(network)
+        @test iszero.(t) == network
+        # A DInf network from the threshold has gaps; it is extended downstream, as for HAND
+        acc = flowaccumulation(wavy; method = DInf(), cellsize = unit)[1]
+        t = relative_elevation(wavy; method = Spread(flow = DInf(), threshold = 50), cellsize = unit)
+        @test all(iszero, t[acc .>= 50])
+        @test count(iszero, t) > count(acc .>= 50)
+
+        # NaN cells give NaN, and the other drainage cells stay drainage
+        dem, stream, _, _ = rimmed_valley()
+        hole = copy(dem)
+        hole[15, 11] = NaN
+        h = relative_elevation(hole, stream; method = Spread(), cellsize = unit)
+        @test isnan(h[15, 11])
+        @test all(iszero, h[stream .& .!isnan.(hole)])
+    end
 end

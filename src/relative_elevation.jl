@@ -381,3 +381,129 @@ function _envelope!(d, arg, f, index, n, h, v, z)
     end
     return nothing
 end
+
+"""
+    Spread(; method=Tomlin(), flow=D8(), threshold=1e6)
+
+Relative elevation as the friction distance ([`spread`](@ref)) from the drainage cells, as
+method for [`relative_elevation`](@ref), with spread `method` [`Tomlin`](@ref),
+[`Eastman`](@ref) or [`FastSweeping`](@ref) [tomlin1983digital](@cite).
+
+The friction is the tangent of the slope (rise over run) of the depression-filled DEM, so a
+path costs at least the height it climbs, and exactly that along the steepest ascent. Water
+does not flow over a ridge into the next valley, so the divides between the catchments of the
+stream links are impassable. `flow` and `threshold` (in m²) define the stream network and its
+catchments; as for [`HAND`](@ref), the network is extended downstream along the dominant
+receiver of each stream cell. A drainage mask replaces the network. Drainage cells without a
+finite elevation are ignored. Divide cells get the cost of their cheapest step from a
+neighbour.
+
+The first step from a drainage cell averages the friction of both cells, so cells next to the
+drainage are lower by about half their slope times the cell size. Cells that are not reached,
+such as catchments that leave the grid without drainage, are `NaN`.
+"""
+Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real} <:
+                   RelativeElevationMethod
+    method::M = Tomlin()
+    flow::F = D8()
+    threshold::T = 1.0e6
+end
+
+function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
+    acc, flowdirs = flowaccumulation(dem; method = m.flow, cellsize)
+    R = eachcell(dem)
+    L = _linearindices(dem)
+    order = _receiver_order(dem, flowdirs, R, L, cellsize)
+    dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
+    network = if isnothing(drainage)
+        _burn_dominant!(_threshold_network(acc, m.threshold), order, dominant)
+    else
+        drainage
+    end
+    stream = network .& isfinite.(dem)
+    labels = _link_catchments(stream, order, dominant)
+    divide = _divides(labels, stream, dem)
+
+    slopefriction = _slopefriction(filldepressions(dem), cellsize)
+    friction = copy(slopefriction)
+    friction[divide] .= Inf
+    cost = spread(stream, 0.0, friction; method = m.method, cellsize)
+    _reach_divides!(cost, divide, slopefriction, dem, cellsize)
+    output = similar(dem, promote_type(Float32, eltype(dem)))
+    T = eltype(output)
+    for i in eachindex(output)
+        output[i] = isfinite(dem[i]) && isfinite(cost[i]) ? T(cost[i]) : T(NaN)
+    end
+    return output
+end
+
+# Rise over run of the filled DEM; impassable outside the data, 1 where the slope is undefined.
+function _slopefriction(filled, cellsize)
+    s = slope(filled; cellsize)
+    friction = similar(filled, Float64)
+    for i in eachindex(friction)
+        friction[i] = if !isfinite(filled[i])
+            Inf
+        elseif isfinite(s[i])
+            tand(min(s[i], 89.9)) + 1.0e-5
+        else
+            1.0
+        end
+    end
+    return friction
+end
+
+# Label the catchment of each stream link. A link starts at an outlet or where streams join.
+function _link_catchments(stream, order, dominant)
+    inflow = zeros(Int8, length(dominant))
+    for i in eachindex(dominant)
+        d = dominant[i]
+        stream[i] && d > 0 && stream[d] && (inflow[d] += 1)
+    end
+    labels = similar(stream, Int)
+    fill!(labels, 0)
+    next = 0
+    for i in order  # receivers first
+        d = dominant[i]
+        if d == 0 || (stream[i] && (!stream[d] || inflow[d] > 1))
+            next += 1
+            labels[i] = next
+        else
+            labels[i] = labels[d]
+        end
+    end
+    return labels
+end
+
+# Cells (not drainage) next to a cell of another catchment.
+function _divides(labels, stream, dem)
+    divide = falses(size(dem))
+    for cell in CartesianIndices(dem)
+        stream[cell] && continue
+        for neighbor in neighbors(dem, cell)
+            if labels[neighbor] != labels[cell]
+                divide[cell] = true
+                break
+            end
+        end
+    end
+    return divide
+end
+
+# Divide cells cannot be crossed, but get the cost of the cheapest step from a neighbour.
+function _reach_divides!(output, divide, friction, dem, cellsize)
+    δx, δy = abs.(cellsize)
+    for cell in CartesianIndices(dem)
+        divide[cell] || continue
+        best = oftype(output[cell], Inf)
+        for neighbor in neighbors(dem, cell)
+            divide[neighbor] && continue
+            isfinite(output[neighbor]) || continue
+            a, b = Tuple(cell - neighbor)
+            step = hypot(a * δx, b * δy) * (friction[cell] + friction[neighbor]) / 2
+            best = min(best, output[neighbor] + step)
+        end
+        output[cell] = best
+    end
+    return output
+end
