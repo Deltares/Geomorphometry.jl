@@ -59,8 +59,9 @@ function _relative_elevation end
     relative_elevation(dem, drainage::AbstractArray{Bool}; method=HAND(), cellsize=cellsize(dem))
 
 Relative elevation model (REM): the height of each cell above the drainage network. Without a
-`drainage` mask, the drainage cells have an upslope area of at least the `threshold` (in m²)
-of `method`. A `drainage` mask is `true` on the drainage cells and must have the axes of
+`drainage` mask, the drainage cells are the cells with an upslope area of at least the
+`threshold` (in m²) of `method`; [`HAND`](@ref) extends them downstream so that the network
+is connected. A `drainage` mask is `true` on the drainage cells and must have the axes of
 `dem`. `cellsize` scales the horizontal distances and is derived from `dem` by default.
 Cells that are not connected to the drainage are `NaN`.
 
@@ -134,6 +135,15 @@ function _dominant_receivers(flowdirs, acc, R, L, cellsize)
     return dominant
 end
 
+# Mark the dominant receiver of every stream cell as stream, so the network stays connected
+# down to an outlet. `order` lists receivers first, so in reverse every donor comes first.
+function _burn_dominant!(stream, order, dominant)
+    for i in Iterators.reverse(order)
+        stream[i] && dominant[i] > 0 && (stream[dominant[i]] = true)
+    end
+    return stream
+end
+
 # Linear indices in an order in which every cell comes after all of its receivers. Throws if
 # some cells drain into a cycle or outside the grid. Assumes that `neighbors` is symmetric: a
 # receiver lists its donors as neighbours.
@@ -181,13 +191,22 @@ end
 Height Above Nearest Drainage [nobreHeightNearestDrainage2011](@cite) as method for
 [`relative_elevation`](@ref). Follows the flow directions of `method` ([`D8`](@ref),
 [`DInf`](@ref) or [`FD8`](@ref)) over the depression-filled DEM from each cell to a drainage
-cell. Drainage cells have an upslope area of at least `threshold` (in m²), unless a drainage
-mask is given.
+cell. Without a drainage mask, the drainage cells are the cells with an upslope area of at
+least `threshold` (in m²). This network is extended downstream along the dominant receiver
+(the receiver with the largest flow accumulation) of each drainage cell, so that it stays
+connected down to an outlet.
 
 With multiple flow directions, `aggregate` combines the heights reached via each direction,
 like the statistics of [Tesfa et al. (2011)](@cite tesfaExtractionHydrologicalProximity2011):
-[`FlowWeighted`](@ref), [`Minimum`](@ref) or [`Maximum`](@ref). Cells whose flow leaves the
-grid without reaching drainage are `NaN`.
+[`FlowWeighted`](@ref), [`Minimum`](@ref) or [`Maximum`](@ref). Directions whose flow leaves
+the grid without reaching drainage are ignored, so a cell is `NaN` only if none of its
+directions reaches drainage. `NaN` cells in the DEM block the flow: crop or fill nodata
+borders first.
+
+Differences from [`height_above_nearest_drainage`](@ref): cells whose flow leaves the grid
+without reaching drainage are `NaN` instead of 0, and for [`DInf`](@ref) and [`FD8`](@ref)
+the network is extended along the dominant receiver instead of along the priority-flood path,
+so the results differ.
 """
 Base.@kwdef struct HAND{M <: FlowDirectionMethod, T <: Real, A <: FlowAggregation} <:
                    RelativeElevationMethod
@@ -202,13 +221,12 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
     L = _linearindices(dem)
     order = _receiver_order(dem, flowdirs, R, L, cellsize)
     stream = if isnothing(drainage)
-        stream = acc .>= m.threshold
-        # Keep the network connected to the outlet along the dominant receiver.
-        dominant = _dominant_receivers(flowdirs, acc, R, L, cellsize)
-        for i in Iterators.reverse(order)
-            stream[i] && dominant[i] > 0 && (stream[dominant[i]] = true)
-        end
-        stream
+        network = acc .>= m.threshold
+        any(network) || @warn(
+            "No drainage cells: no upslope area reaches the threshold of $(m.threshold) m². " *
+            "Lower the threshold or check the cellsize."
+        )
+        _burn_dominant!(network, order, _dominant_receivers(flowdirs, acc, R, L, cellsize))
     else
         drainage
     end

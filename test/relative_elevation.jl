@@ -96,7 +96,7 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         old = height_above_nearest_drainage(wavy; method = D8(), threshold = 200, cellsize = unit)
         defined = isfinite.(new)
         @test count(defined) > length(wavy) / 2
-        @test new[defined] ≈ old[defined]
+        @test new[defined] == old[defined]
 
         dem, stream, lateral, interior = rimmed_valley()
         for flow in (D8(), DInf(), FD8()), aggregate in (FlowWeighted(), Minimum())
@@ -114,8 +114,59 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
             @test all(low[interior] .<= mid[interior] .+ 1e-12)
             @test all(mid[interior] .<= high[interior] .+ 1e-12)
         end
+        @test eltype(relative_elevation(Float32.(dem), stream; method = HAND(), cellsize = unit)) ==
+              Float32
+        # A nodata hole in the stream blocks flow, but the drainage above it is still drainage.
+        hole = copy(dem)
+        hole[15, 11] = NaN
+        expected = .!interior .& .!stream
+        expected[15, 11] = true
+        for flow in (D8(), DInf(), FD8())
+            h = relative_elevation(hole, stream; method = HAND(; method = flow), cellsize = unit)
+            @test isnan.(h) == expected
+        end
         # Drainage from the threshold, and the method as a function
         method = HAND(method = D8(), threshold = 20)
         @test isequal(relative_elevation(dem; method, cellsize = unit), method(dem; cellsize = unit))
+        @test_logs relative_elevation(dem; method, cellsize = unit)
+        @test_logs (:warn, r"No drainage cells") relative_elevation(
+            [Float64(i + 2j) for i in 1:5, j in 1:5];
+            method = HAND(method = D8(), threshold = 1.0e9),
+            cellsize = unit,
+        )
+    end
+
+    @testset "HAND stream burning" begin
+        # Chain 1 → 2 → 3 → 4 → 5 (outlet); `order` lists receivers first.
+        stream = [true, false, false, false, false]
+        @test Geomorphometry._burn_dominant!(stream, [5, 4, 3, 2, 1], [2, 3, 4, 5, 0]) == trues(5)
+        # Branches 1 → 2 → 5 and 3 → 4 → 5: only the stream branch is burned.
+        stream = [true, false, false, false, false]
+        @test Geomorphometry._burn_dominant!(stream, [5, 2, 4, 1, 3], [2, 5, 4, 5, 0]) ==
+              [true, true, false, false, true]
+    end
+
+    @testset "HAND flow weights" begin
+        R = Geomorphometry.eachcell(wavy)
+        L = Geomorphometry._linearindices(wavy)
+        receivers = Vector{eltype(R)}(undef, Geomorphometry._MAX_RECEIVERS)
+        for flow in (DInf(), FD8())
+            h = relative_elevation(wavy; method = HAND(method = flow, threshold = 200), cellsize = unit)
+            acc, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
+            order = Geomorphometry._receiver_order(wavy, flowdirs, R, L, unit)
+            filled = similar(wavy)
+            Geomorphometry._fill_flow_depressions!(filled, order, flowdirs, R, wavy, unit)
+            # Mean of the heights via each receiver, weighted by the receiver's accumulation
+            function weighted(i)
+                k = Geomorphometry._receivers!(receivers, flowdirs[i], R[i], unit)
+                ds = filter(d -> isfinite(h[d]), [L[receivers[q]] for q in 1:k])
+                return sum(acc[d] * (h[d] + filled[i] - filled[d]) for d in ds) /
+                       sum(acc[d] for d in ds)
+            end
+            cells = filter(i -> isfinite(h[i]) && h[i] > 0, eachindex(h))
+            @test length(cells) > length(wavy) / 2
+            bad = filter(i -> !isapprox(weighted(i), h[i]; rtol = 1.0e-5), cells)
+            @test isempty(bad)
+        end
     end
 end
