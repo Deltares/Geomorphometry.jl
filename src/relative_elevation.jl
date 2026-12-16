@@ -405,12 +405,14 @@ upslope area of at least `threshold` (in m²), extended downstream along the dom
 as for [`HAND`](@ref), and a new link starts where at least two tributaries with an upslope
 area of at least `threshold` join. Drainage cells without a finite elevation are ignored.
 
-The divides between the catchments are impassable for the spread. Divide cells, and cells that
-the divides cut off from the drainage, get the cost of their cheapest step from a neighbour in
-the same catchment. The first step from a drainage cell averages the friction of both cells, so
-cells next to the drainage are lower by about half their slope times the cell size. Cells whose
-flow leaves the grid without reaching drainage are `NaN`, as for [`HAND`](@ref): this includes
-most cells along the grid border, as each border cell is its own outlet.
+The divides between the catchments are impassable for the spread. Afterwards, each cell takes
+the cost of its cheapest step from a neighbour in the same catchment, until no cost gets lower,
+so the cost of a cell is that of the cheapest path within its own catchment (exactly so for
+`Tomlin`; `FastSweeping` can be lower than paths between cell centres). Each step averages the
+friction of both cells, so cells next to the drainage are lower by about half their slope
+times the cell size. Cells whose flow leaves the grid without reaching drainage are `NaN`, as
+for [`HAND`](@ref): this includes most cells along the grid border, as each border cell is its
+own outlet.
 """
 Base.@kwdef struct Spread{M <: SpreadMethod, F <: FlowDirectionMethod, T <: Real} <:
                    RelativeElevationMethod
@@ -424,7 +426,7 @@ function _relative_elevation(m::Spread, dem::AbstractMatrix, drainage, cellsize)
     blocked = copy(friction)
     blocked[divide] .= Inf
     cost = spread(stream, 0.0, blocked; method = m.method, cellsize)
-    _reach!(cost, .!isfinite.(cost) .& isfinite.(dem), labels, friction, dem, cellsize)
+    _relax!(cost, .!stream .& isfinite.(dem), labels, friction, dem, cellsize)
     output = similar(dem, promote_type(Float32, eltype(dem)))
     T = eltype(output)
     for i in eachindex(output)
@@ -604,25 +606,34 @@ function _steepest_rise(filled, cell, cellsize)
     return isfinite(rise) ? rise : 1.0
 end
 
-# Give the `unreached` cells the cost of their cheapest step from a neighbour in the same
-# catchment, repeated until none gets cheaper.
-function _reach!(output, unreached, labels, friction, dem, cellsize)
-    cells = findall(unreached)
-    changed = true
-    while changed
+# Lower the cost of the `targets` to that of their cheapest step from a neighbour in the same
+# catchment, sweeping in alternating directions until no cost gets lower. Only cells with a
+# neighbour that got cheaper are visited again. Returns the number of sweeps, and warns if
+# `limit` sweeps do not suffice: the costs are then too high, but still those of paths.
+function _relax!(cost, targets, labels, friction, dem, cellsize; limit = 10 * maximum(size(dem)))
+    cells = findall(targets)
+    pending = copy(targets)
+    for sweep in 1:limit
         changed = false
         for cell in cells
+            pending[cell] || continue
+            pending[cell] = false
+            best = cost[cell]
             for neighbor in neighbors(dem, cell)
-                labels[neighbor] == labels[cell] && isfinite(output[neighbor]) || continue
+                labels[neighbor] == labels[cell] || continue
                 distance = celldistance(dem, cell, neighbor; cellsize)
-                value = output[neighbor] + distance * (friction[cell] + friction[neighbor]) / 2
-                if value < output[cell]
-                    output[cell] = value
-                    changed = true
-                end
+                best = min(best, cost[neighbor] + distance * (friction[cell] + friction[neighbor]) / 2)
+            end
+            best < cost[cell] || continue
+            cost[cell] = best
+            changed = true
+            for neighbor in neighbors(dem, cell)
+                targets[neighbor] && labels[neighbor] == labels[cell] && (pending[neighbor] = true)
             end
         end
-        reverse!(cells)  # sweep in alternating directions
+        changed || return sweep
+        reverse!(cells)
     end
-    return output
+    @warn "Spread costs did not converge in $limit sweeps, so some may be too high."
+    return limit
 end

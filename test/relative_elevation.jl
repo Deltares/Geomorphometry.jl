@@ -367,8 +367,8 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         h = relative_elevation(dem; method = HAND(method = D8(), threshold = 50), cellsize = unit)
         @test all(r[27:32, 22] .>= h[27:32, 22] .- 1)
 
-        # No cell is cheaper than its cheapest path within its own catchment: a spread from the
-        # drainage of each catchment in turn, with the other catchments impassable.
+        # Each cost is that of the cheapest path within the cell's own catchment: a spread from
+        # the drainage of each catchment in turn, with the other catchments impassable.
         function incatchment(dem, drainage, method, cs)
             (; stream, labels, friction) = Geomorphometry._spread_setup(method, dem, drainage, cs)
             cost = fill(Inf, size(dem))
@@ -384,13 +384,36 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
         for flow in (D8(), DInf(), FD8()), threshold in (50, 200)
             push!(cases, (wavy, nothing, Spread(; flow, threshold)))
         end
+        for width in (1, 3, 5)
+            mask = [abs(j - 21) <= width ÷ 2 for i in 1:61, j in 1:41]
+            push!(cases, (floodplain(), mask, Spread()))
+        end
         for (dem, drainage, method) in cases
             args = isnothing(drainage) ? (dem,) : (dem, drainage)
             r = relative_elevation(args...; method, cellsize = unit)
             cost = incatchment(dem, drainage, method, unit)
+            @test isfinite.(r) == isfinite.(cost)
             ok = isfinite.(r)
-            @test all(r[ok] .>= cost[ok] .- 1.0e-9)
+            @test all(abs.(r[ok] .- cost[ok]) .<= 1.0e-9)
         end
+        # FastSweeping solves the continuous problem, so it can be lower than these paths between
+        # cell centres: by up to 8% (their detour), and half a cell of relief at the drainage.
+        for (dem, drainage, method) in cases[1:3]
+            args = isnothing(drainage) ? (dem,) : (dem, drainage)
+            fast = Spread(; method = Geomorphometry.FastSweeping(), method.flow, method.threshold)
+            f = relative_elevation(args...; method = fast, cellsize = unit)
+            cost = incatchment(dem, drainage, method, unit)
+            ok = isfinite.(f)
+            @test all(f[ok] .>= 0.9 .* cost[ok] .- 0.5)
+        end
+        # The relaxation stops when no cost gets lower, or warns after `limit` sweeps
+        (; stream, labels, divide, friction) = Geomorphometry._spread_setup(Spread(threshold = 50), wavy, nothing, unit)
+        cost = spread(stream, 0.0, ifelse.(divide, Inf, friction); cellsize = unit)
+        sweeps = Geomorphometry._relax!(copy(cost), .!stream, labels, friction, wavy, unit)
+        @test 2 < sweeps < 20
+        @test_logs (:warn, r"did not converge") Geomorphometry._relax!(
+            copy(cost), .!stream, labels, friction, wavy, unit; limit = sweeps - 2,
+        )
 
         # Divides lie on the side of the lower label, so they are one cell wide, and next to
         # drainage of another link. Drainage is no divide.
