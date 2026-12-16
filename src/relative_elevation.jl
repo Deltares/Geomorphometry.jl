@@ -89,6 +89,9 @@ function relative_elevation(
             "drainage has axes $(axes(drainage)), but dem has axes $(axes(dem))",
         ),
     )
+    any(drainage .& isfinite.(dem)) || @warn(
+        "The drainage mask has no cell with a finite elevation; the result is all NaN."
+    )
     return _relative_elevation(method, dem, drainage, cellsize)
 end
 
@@ -213,13 +216,16 @@ With multiple flow directions, `aggregate` combines the heights reached via each
 like the statistics of [Tesfa et al. (2011)](@cite tesfaExtractionHydrologicalProximity2011):
 [`FlowWeighted`](@ref), [`Minimum`](@ref) or [`Maximum`](@ref). Directions whose flow leaves
 the grid without reaching drainage are ignored, so a cell is `NaN` only if none of its
-directions reaches drainage. `NaN` cells in the DEM block the flow: crop or fill nodata
-borders first.
+directions reaches drainage. `NaN` cells in the DEM get `NaN`, but
+[`flowaccumulation`](@ref) routes them like data cells, so their area counts towards
+`threshold`: nodata next to the data, such as the sea along a coast, can make cells
+drainage. Crop nodata borders first, or give a drainage mask.
 
 Differences from [`height_above_nearest_drainage`](@ref): cells whose flow leaves the grid
-without reaching drainage are `NaN` instead of 0, and for [`DInf`](@ref) and [`FD8`](@ref)
-the network is extended along the dominant receiver instead of along the priority-flood path,
-so the results differ.
+without reaching drainage are `NaN` instead of 0, the default `threshold` is 1e6 m² instead
+of 100 m², multiple flow directions are combined with [`FlowWeighted`](@ref) by default
+instead of by their minimum, and for [`DInf`](@ref) and [`FD8`](@ref) the network is
+extended along the dominant receiver instead of along the priority-flood path.
 """
 Base.@kwdef struct HAND{M <: FlowDirectionMethod, T <: Real, A <: FlowAggregation} <:
                    RelativeElevationMethod
@@ -277,8 +283,9 @@ Height above the nearest drainage cell in a straight line, as method for
 Uses an exact Euclidean distance transform [felzenszwalbDistanceTransformsSampled2012](@cite),
 also for cells that are not square. `flow` and `threshold` (in m²) define the drainage cells
 when no drainage mask is given. Drainage cells without a finite elevation are ignored, and
-`NaN` cells in the DEM give `NaN`. The nearest drainage cell can lie in another valley, and
-cells below it get negative values.
+`NaN` cells in the DEM give `NaN`. As for [`HAND`](@ref), the area of `NaN` cells counts
+towards `threshold`. The nearest drainage cell can lie in another valley, and cells below it
+get negative values.
 """
 Base.@kwdef struct Nearest{F <: FlowDirectionMethod, T <: Real} <: RelativeElevationMethod
     flow::F = D8()
@@ -390,9 +397,9 @@ end
     Spread(; method=Tomlin(), flow=D8(), threshold=1e6)
 
 Relative elevation as the friction distance ([`spread`](@ref)) from the drainage cells, as
-method for [`relative_elevation`](@ref), with spread `method` [`Tomlin`](@ref),
-[`Eastman`](@ref) or [`FastSweeping`](@ref) [tomlin1983digital](@cite). `FastSweeping` needs
-`import Eikonal` (or `using`) and square cells.
+method for [`relative_elevation`](@ref), with spread `method` [`Tomlin`](@ref)
+[tomlin1983digital](@cite), [`Eastman`](@ref) or [`FastSweeping`](@ref). `FastSweeping`
+needs `import Eikonal` and square cells.
 
 The friction is the tangent of the slope (rise over run) of the depression-filled DEM, so a
 path costs at least the height it climbs, and exactly that along the steepest ascent. Next to
@@ -407,6 +414,8 @@ link, and `threshold` is not used. Without one, the drainage cells are the cells
 upslope area of at least `threshold` (in m²), extended downstream along the dominant receiver
 as for [`HAND`](@ref), and a new link starts where at least two tributaries with an upslope
 area of at least `threshold` join. Drainage cells without a finite elevation are ignored.
+`NaN` cells in the DEM give `NaN`, but their area counts towards `threshold`, as for
+[`HAND`](@ref).
 
 The divides between the catchments are impassable for the spread. Afterwards, each cell takes
 the cost of its cheapest step from a neighbour in the same catchment, until no cost gets lower,
@@ -586,6 +595,9 @@ function _divides(labels, stream, dem)
     return divide
 end
 
+const _MAX_SLOPE = 89.9  # degrees, so that a vertical slope still has a finite friction
+const _BASE_FRICTION = 1.0e-5  # added everywhere, so that a step over a flat still costs
+
 # Rise over run of the filled DEM: from the slope, or to the steepest finite neighbour where the
 # slope is undefined (next to nodata), or 1 without finite neighbours. Impassable outside the data.
 function _slopefriction(filled, cellsize)
@@ -595,9 +607,9 @@ function _slopefriction(filled, cellsize)
         friction[cell] = if !isfinite(filled[cell])
             Inf
         elseif isfinite(s[cell])
-            tand(min(s[cell], 89.9)) + 1.0e-5
+            tand(min(s[cell], _MAX_SLOPE)) + _BASE_FRICTION
         else
-            _steepest_rise(filled, cell, cellsize) + 1.0e-5
+            _steepest_rise(filled, cell, cellsize) + _BASE_FRICTION
         end
     end
     return friction

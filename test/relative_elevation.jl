@@ -17,6 +17,7 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
     @testset "entry point" begin
         dem = ones(3, 4)
         m = falses(3, 4)
+        m[1, 1] = true
         @test relative_elevation(dem; method = EchoMethod(), cellsize = (2, 2)) ==
               (nothing, (2, 2))
         @test relative_elevation(dem, m; method = EchoMethod(), cellsize = (2, 2))[1] === m
@@ -28,6 +29,27 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
             method = EchoMethod(),
             cellsize = (1, 1),
         )
+        # Warns if no drainage cell has a finite elevation, as the result is then all NaN
+        @test_logs relative_elevation(dem, m; method = EchoMethod(), cellsize = (2, 2))
+        nodata = copy(dem)
+        nodata[1, 1] = NaN
+        for (z, mask) in ((dem, falses(3, 4)), (nodata, m))
+            @test_logs (:warn, r"no cell with a finite elevation") relative_elevation(
+                z,
+                mask;
+                method = EchoMethod(),
+                cellsize = (2, 2),
+            )
+        end
+        for method in (HAND(), Spread(), Nearest())
+            r = @test_logs (:warn, r"no cell with a finite elevation") relative_elevation(
+                [Float64(i + 2j) for i in 1:5, j in 1:5],
+                falses(5, 5);
+                method,
+                cellsize = (1, 1),
+            )
+            @test all(isnan, r)
+        end
     end
 
     # Smooth test surface without flats
@@ -565,6 +587,35 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
             divides = filter(cell -> parts.divide[cell] && isfinite(r[cell]), C)
             @test length(divides) > 100
             @test all(cell -> r[cell] ≈ cheapest(cell), divides)
+        end
+    end
+
+    @testset "GeoArray" begin
+        # A GeoArray gives a GeoArray, with the cellsize of the GeoArray (2 by 2 m)
+        dem, stream, _, _ = rimmed_valley()
+        n, m = size(dem)
+        ga = GeoArray(copy(dem))
+        GeoArrays.bbox!(ga, (min_x = 0.0, min_y = 0.0, max_x = 2.0n, max_y = 2.0m))
+        cs = (2.0, 2.0)
+        @test Geomorphometry.cellsize(ga) == cs
+        for method in (HAND(), Spread(), Nearest())
+            r = relative_elevation(ga, stream; method)
+            @test r isa GeoArray
+            @test size(r) == size(ga)
+            @test r.f == ga.f
+            @test isequal(parent(r), relative_elevation(dem, stream; method, cellsize = cs))
+        end
+        # The threshold is an area: 20 cells of 2 by 2 m, but 80 cells of 1 by 1 m
+        for method in (
+            HAND(method = D8(), threshold = 80),
+            Spread(threshold = 80),
+            Nearest(threshold = 80),
+        )
+            r = relative_elevation(ga; method)
+            @test r isa GeoArray
+            @test size(r) == size(ga)
+            @test isequal(parent(r), relative_elevation(dem; method, cellsize = cs))
+            @test !isequal(parent(r), relative_elevation(dem; method, cellsize = unit))
         end
     end
 end
