@@ -36,25 +36,39 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) = (dra
     unit = (1.0, 1.0)
 
     @testset "receivers from a direction field" begin
-        for flow in (D8(), DInf(), FD8())
-            acc, flowdirs = flowaccumulation(wavy; method = flow, cellsize = unit)
+        for cs in ((1.0, 1.0), (2.0, -3.0)), flow in (D8(), DInf(), FD8())
+            acc, flowdirs = flowaccumulation(wavy; method = flow, cellsize = cs)
             R = Geomorphometry.eachcell(wavy)
             L = Geomorphometry._linearindices(wavy)
-            order = Geomorphometry._receiver_order(wavy, flowdirs, R, L, unit)
-            dominant = Geomorphometry._dominant_receivers(flowdirs, acc, R, L, unit)
+            order = Geomorphometry._receiver_order(wavy, flowdirs, R, L, cs)
+            dominant = Geomorphometry._dominant_receivers(flowdirs, acc, R, L, cs)
             @test length(order) == length(wavy)
             position = zeros(Int, length(wavy))
             position[order] .= eachindex(order)
             receivers = Vector{eltype(R)}(undef, 8)
             # Every cell comes after its receivers, and the dominant receiver is the
             # receiver with the largest accumulation.
-            @test all(eachindex(wavy)) do i
-                k = Geomorphometry._receivers!(receivers, flowdirs[i], R[i], unit)
+            function ok(i)
+                k = Geomorphometry._receivers!(receivers, flowdirs[i], R[i], cs)
                 k == 0 && return dominant[i] == 0
                 indices = [L[receivers[q]] for q in 1:k]
-                all(j -> position[j] < position[i], indices) &&
-                    dominant[i] in indices && acc[dominant[i]] == maximum(acc[indices])
+                return all(j -> position[j] < position[i], indices) &&
+                       dominant[i] in indices && acc[dominant[i]] == maximum(acc[indices])
             end
+            bad = filter(i -> !ok(i), eachindex(wavy))
+            @test isempty(bad)
         end
+    end
+
+    @testset "incomplete receiver order" begin
+        dem = rand(5, 5)
+        R, L = CartesianIndices(dem), Geomorphometry._linearindices(dem)
+        cycle = fill(FlowDirection{D8D, UInt8}(0), size(dem))
+        cycle[2, 2] = FlowDirection{D8D}(CartesianIndex(1, 0))
+        cycle[3, 2] = FlowDirection{D8D}(CartesianIndex(-1, 0))
+        @test_throws ErrorException Geomorphometry._receiver_order(dem, cycle, R, L, (1, 1))
+        outside = fill(FlowDirection{D8D, UInt8}(0), size(dem))
+        outside[1, 1] = FlowDirection{D8D}(CartesianIndex(-1, 0))
+        @test_throws ErrorException Geomorphometry._receiver_order(dem, outside, R, L, (1, 1))
     end
 end

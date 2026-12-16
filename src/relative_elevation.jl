@@ -94,13 +94,17 @@ end
 (method::RelativeElevationMethod)(dem, args...; cellsize = cellsize(dem)) =
     relative_elevation(dem, args...; method, cellsize)
 
+const _MAX_RECEIVERS = 8  # receivers per cell on a grid with eight neighbours
+
 function _linearindices(dem)
     L = similar(dem, Int)
     L .= LinearIndices(dem)
     return L
 end
 
-# Store the receivers of `cell` in `receivers` and return their number.
+# Store the receivers of `cell` in `receivers` and return their number. `receivers` must hold
+# at least `_MAX_RECEIVERS` cells. `cellsize` must be the one passed to `flowaccumulation`,
+# because its signs orient the directions.
 function _receivers!(receivers, flowdir, cell, cellsize)
     ispit(flowdir) && return 0
     RelativeIndex = typeof(cell - cell)
@@ -112,10 +116,11 @@ function _receivers!(receivers, flowdir, cell, cellsize)
     return k
 end
 
-# Linear index of the receiver with the largest flow accumulation, 0 for outlets.
+# Linear index of the receiver with the largest flow accumulation, 0 for outlets. Ties go to
+# the first receiver in the order in which the direction is decoded.
 function _dominant_receivers(flowdirs, acc, R, L, cellsize)
     dominant = zeros(Int, length(R))
-    receivers = Vector{eltype(R)}(undef, 8)
+    receivers = Vector{eltype(R)}(undef, _MAX_RECEIVERS)
     for i in eachindex(dominant)
         k = _receivers!(receivers, flowdirs[i], R[i], cellsize)
         k == 0 && continue
@@ -129,12 +134,14 @@ function _dominant_receivers(flowdirs, acc, R, L, cellsize)
     return dominant
 end
 
-# Linear indices in an order in which every cell comes after all of its receivers.
+# Linear indices in an order in which every cell comes after all of its receivers. Throws if
+# some cells drain into a cycle or outside the grid. Assumes that `neighbors` is symmetric: a
+# receiver lists its donors as neighbours.
 function _receiver_order(dem, flowdirs, R, L, cellsize)
     n = length(R)
     pending = zeros(Int8, n)
     queue = Vector{Int}(undef, n)
-    receivers = Vector{eltype(R)}(undef, 8)
+    receivers = Vector{eltype(R)}(undef, _MAX_RECEIVERS)
     tail = 0
     for i in 1:n
         pending[i] = _receivers!(receivers, flowdirs[i], R[i], cellsize)
@@ -161,5 +168,9 @@ function _receiver_order(dem, flowdirs, R, L, cellsize)
             end
         end
     end
-    return resize!(queue, tail)
+    tail == n || error(
+        "Flow directions do not form an acyclic graph within the grid: ",
+        n - tail, " of ", n, " cells drain into a cycle or outside the grid.",
+    )
+    return queue
 end
