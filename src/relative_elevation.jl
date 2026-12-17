@@ -1,8 +1,8 @@
 """
     RelativeElevationMethod
 
-Abstract type for the methods of [`relative_elevation`](@ref): [`HAND`](@ref),
-[`Spread`](@ref) and [`Nearest`](@ref).
+Abstract type for the methods of [`relative_elevation`](@ref): [`HAND`](@ref) and
+[`Spread`](@ref).
 """
 abstract type RelativeElevationMethod end
 
@@ -68,7 +68,6 @@ by default. Cells that are not connected to the drainage are `NaN`.
 Methods:
 - [`HAND`](@ref): height above the drainage reached by following the flow directions.
 - [`Spread`](@ref): friction distance from the drainage over the slope, not across divides.
-- [`Nearest`](@ref): height above the nearest drainage cell in a straight line.
 
 A method can also be called directly: `HAND()(dem)` equals `relative_elevation(dem; method = HAND())`,
 and `HAND()(dem, drainage)` equals `relative_elevation(dem, drainage; method = HAND())`.
@@ -273,124 +272,6 @@ function _relative_elevation(m::HAND, dem, drainage, cellsize)
             (output[i] = _aggregate(m.aggregate, view(values, 1:n), view(weights, 1:n)))
     end
     return output
-end
-
-"""
-    Nearest(; flow=D8(), threshold=1e6)
-
-Height above the nearest drainage cell in a straight line, as method for
-[`relative_elevation`](@ref): a single-neighbour version of the interpolation in RiverREM.
-Uses an exact Euclidean distance transform [felzenszwalbDistanceTransformsSampled2012](@cite),
-also for cells that are not square. `flow` and `threshold` (in m²) define the drainage cells
-when no drainage mask is given. Drainage cells without a finite elevation are ignored, and
-`NaN` cells in the DEM give `NaN`. As for [`HAND`](@ref), the area of `NaN` cells counts
-towards `threshold`. The nearest drainage cell can lie in another valley, and cells below it
-get negative values.
-"""
-Base.@kwdef struct Nearest{F <: FlowDirectionMethod, T <: Real} <: RelativeElevationMethod
-    flow::F = D8()
-    threshold::T = 1.0e6
-end
-
-function _relative_elevation(m::Nearest, dem::AbstractMatrix, drainage, cellsize)
-    stream = if isnothing(drainage)
-        acc, _ = flowaccumulation(dem; method = m.flow, cellsize)
-        _threshold_network(acc, m.threshold)
-    else
-        drainage
-    end
-    nearest = _nearest_feature(stream .& isfinite.(dem), cellsize)
-    output = similar(dem, promote_type(Float32, eltype(dem)))
-    T = eltype(output)
-    for i in eachindex(output)
-        output[i] = iszero(nearest[i]) ? T(NaN) : T(dem[i]) - T(dem[nearest[i]])
-    end
-    return output
-end
-
-# Linear index of the nearest `true` cell of `mask` for each cell (0 if there is none), by
-# two passes of the lower envelope of parabolas of Felzenszwalb & Huttenlocher (2012).
-function _nearest_feature(mask::AbstractMatrix{Bool}, cellsize)
-    nx, ny = size(mask)
-    hx, hy = Float64.(abs.(cellsize))
-    L = LinearIndices(mask)
-    m = max(nx, ny)
-    f = Vector{Float64}(undef, m)
-    index = Vector{Int}(undef, m)
-    v = Vector{Int}(undef, m)
-    z = Vector{Float64}(undef, m + 1)
-    d = Vector{Float64}(undef, m)
-    arg = Vector{Int}(undef, m)
-    d1 = Matrix{Float64}(undef, nx, ny)
-    a1 = Matrix{Int}(undef, nx, ny)
-    for j in 1:ny  # along the first dimension
-        for i in 1:nx
-            f[i] = mask[i, j] ? 0.0 : Inf
-            index[i] = L[i, j]
-        end
-        _envelope!(d, arg, f, index, nx, hx, v, z)
-        for i in 1:nx
-            d1[i, j] = d[i]
-            a1[i, j] = arg[i]
-        end
-    end
-    nearest = Matrix{Int}(undef, nx, ny)
-    for i in 1:nx  # along the second dimension
-        for j in 1:ny
-            f[j] = d1[i, j]
-            index[j] = a1[i, j]
-        end
-        _envelope!(d, arg, f, index, ny, hy, v, z)
-        for j in 1:ny
-            nearest[i, j] = arg[j]
-        end
-    end
-    return nearest
-end
-
-# d[q] = min over p of (h(q - p))² + f[p], with arg[q] = index[p] of the minimising p.
-function _envelope!(d, arg, f, index, n, h, v, z)
-    k = 0
-    for q in 1:n
-        isfinite(f[q]) || continue
-        while true
-            if k == 0
-                k = 1
-                v[1] = q
-                z[1] = -Inf
-                z[2] = Inf
-                break
-            end
-            p = v[k]
-            s = ((f[q] + (h * q)^2) - (f[p] + (h * p)^2)) / (2 * h^2 * (q - p))
-            if s <= z[k]
-                k -= 1
-            else
-                k += 1
-                v[k] = q
-                z[k] = s
-                z[k + 1] = Inf
-                break
-            end
-        end
-    end
-    if k == 0
-        for q in 1:n
-            d[q] = Inf
-            arg[q] = 0
-        end
-        return nothing
-    end
-    j = 1
-    for q in 1:n
-        while z[j + 1] < q
-            j += 1
-        end
-        p = v[j]
-        d[q] = (h * (q - p))^2 + f[p]
-        arg[q] = index[p]
-    end
-    return nothing
 end
 
 """

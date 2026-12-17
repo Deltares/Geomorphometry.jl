@@ -71,6 +71,6 @@ export horizon_angle, sky_view_factor, viewshed, total_viewshed
 export geomorphon
 export Landform,
     Undefined, Flat, Peak, Ridge, Shoulder, Spur, Slope, Hollow, Footslope, Valley, Pit
-export relative_elevation, HAND, Spread, Nearest, FlowWeighted, Minimum, Maximum
+export relative_elevation, HAND, Spread, FlowWeighted, Minimum, Maximum
 
 end # module

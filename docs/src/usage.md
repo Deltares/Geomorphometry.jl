@@ -545,7 +545,6 @@ on the upslope area (in m²), or given as a boolean mask.
 - [`Spread`](@ref) is the friction distance from the drainage, with the slope as friction, so
   along the steepest ascent it equals the height climbed. Paths do not cross the divides between
   catchments.
-- [`Nearest`](@ref) is the height above the nearest drainage cell in a straight line.
 
 A relative elevation method can also be called as a function, such as `HAND()(dtm)`; the flow
 direction and spread method structs cannot.
@@ -564,13 +563,6 @@ heatmap(hand, colormap = :deep, colorrange = (0, 250))
 srem = relative_elevation(dtm; method = Spread(threshold = 1e5))
 srem[mask] .= NaN32  # ignore nodata areas for plotting
 heatmap(srem, colormap = :deep, colorrange = (0, 250))
-```
-
-== Nearest
-```@example plots
-near = relative_elevation(dtm; method = Nearest(threshold = 1e5))
-near[mask] .= NaN32  # ignore nodata areas for plotting
-heatmap(near, colormap = :deep, colorrange = (0, 250))
 ```
 
 :::

@@ -41,7 +41,7 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
                 cellsize = (2, 2),
             )
         end
-        for method in (HAND(), Spread(), Nearest())
+        for method in (HAND(), Spread())
             r = @test_logs (:warn, r"no cell with a finite elevation") relative_elevation(
                 [Float64(i + 2j) for i in 1:5, j in 1:5],
                 falses(5, 5);
@@ -229,56 +229,6 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
             bad = filter(i -> !isapprox(weighted(i), h[i]; rtol = 1.0e-5), cells)
             @test isempty(bad)
         end
-    end
-
-    @testset "Nearest" begin
-        # Exact nearest drainage cell, also for cells that are not square
-        mask = falses(37, 23)
-        mask[[5, 100, 233, 400, 512, 600, 777, 801]] .= true
-        cs = (2.0, 5.0)
-        nearest = Geomorphometry._nearest_feature(mask, cs)
-        C = CartesianIndices(mask)
-        features = findall(mask)
-        distance(a, b) = hypot((a[1] - b[1]) * cs[1], (a[2] - b[2]) * cs[2])
-        @test all(
-            distance(I, C[nearest[I]]) ≈ minimum(distance(I, F) for F in features) for
-            I in C
-        )
-        @test all(iszero, Geomorphometry._nearest_feature(falses(4, 5), cs))
-        # The sign of the cellsize does not matter
-        flipped = Geomorphometry._nearest_feature(mask, (2.0, -5.0))
-        @test all(distance(I, C[flipped[I]]) ≈ distance(I, C[nearest[I]]) for I in C)
-
-        dem, stream, lateral, interior = rimmed_valley()
-        r = relative_elevation(dem, stream; method = Nearest(), cellsize = unit)
-        @test all(iszero, r[stream])
-        @test r[interior] ≈ lateral[interior]
-        @test eltype(
-            relative_elevation(Float32.(dem), stream; method = Nearest(), cellsize = unit),
-        ) == Float32
-        # Drainage cells without elevation are ignored, and NaN cells give NaN
-        hole = copy(dem)
-        hole[15, 11] = NaN
-        r = relative_elevation(hole, stream; method = Nearest(), cellsize = unit)
-        @test isnan.(r) == isnan.(hole)
-        @test all(x -> isfinite(x) && x >= 0, r[interior .& .!isnan.(hole)])
-        # Unsigned integers are subtracted in floating point
-        dem16 = UInt16[5 5 5; 4 5 6]
-        mask16 = falses(2, 3)
-        mask16[1, 1] = true
-        @test relative_elevation(dem16, mask16; method = Nearest(), cellsize = unit) ==
-              [0 0 0; -1 0 1]
-        # Drainage from the threshold, with the flow method and cellsize of the method
-        cs2 = (2.0, 2.0)
-        drainage = flowaccumulation(dem; method = DInf(), cellsize = cs2)[1] .>= 80  # 20 cells
-        r = relative_elevation(
-            dem;
-            method = Nearest(flow = DInf(), threshold = 80),
-            cellsize = cs2,
-        )
-        @test any(drainage)
-        @test iszero.(r) == drainage
-        @test all(isfinite, r)
     end
 
     # Two valleys (floors 0 and 5, ridge of 10 at column 28) sloping 1% to the outlets
@@ -598,7 +548,7 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
         GeoArrays.bbox!(ga, (min_x = 0.0, min_y = 0.0, max_x = 2.0n, max_y = 2.0m))
         cs = (2.0, 2.0)
         @test Geomorphometry.cellsize(ga) == cs
-        for method in (HAND(), Spread(), Nearest())
+        for method in (HAND(), Spread())
             r = relative_elevation(ga, stream; method)
             @test r isa GeoArray
             @test size(r) == size(ga)
@@ -606,11 +556,7 @@ Geomorphometry._relative_elevation(::EchoMethod, dem, drainage, cellsize) =
             @test isequal(parent(r), relative_elevation(dem, stream; method, cellsize = cs))
         end
         # The threshold is an area: 20 cells of 2 by 2 m, but 80 cells of 1 by 1 m
-        for method in (
-            HAND(method = D8(), threshold = 80),
-            Spread(threshold = 80),
-            Nearest(threshold = 80),
-        )
+        for method in (HAND(method = D8(), threshold = 80), Spread(threshold = 80))
             r = relative_elevation(ga; method)
             @test r isa GeoArray
             @test size(r) == size(ga)
