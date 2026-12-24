@@ -9,6 +9,4 @@ using Geomorphometry
 end
 ```
 
-```@docs
-Geomorphometry.skbr
-```
+There are currently no experimental methods.

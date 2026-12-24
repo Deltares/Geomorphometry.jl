@@ -15,7 +15,6 @@ Functions operate on plain `AbstractMatrix` DEMs. Extensions add support for `Ge
 and `Raster` inputs, from which the cell size is derived automatically.
 """
 module Geomorphometry
-using StatsBase: skewness
 using Distances: Euclidean, euclidean, evaluate
 using OffsetArrays: OffsetArray
 using PaddedViews: PaddedView

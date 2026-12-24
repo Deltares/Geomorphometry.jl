@@ -5,11 +5,19 @@ All notable changes to this project will be documented in this file.
 ## [Unreleased]
 
 ## Added
+- Added `iterations` keyword to `skewness_balancing`, applying the extension for sloped terrain by Bartels & Wei (2010), which replaces the experimental `skbr`.
 - Added `geomorphon` to classify each cell of a DEM into one of ten `Landform` classes.
+
+## Changed
+- The `mean` keyword of `skewness_balancing`, which had no effect, now sets a known mean (a finite number or an array) to compute the skewness about, instead of the mean of the remaining values. For terrain this is the ground elevation, which helps when ground is scarce.
 
 ## Fixed
 - `topographic_wetness_index`, `stream_power_index` and `drainage_potential` now use the specific catchment area instead of the flow accumulation. The specific catchment area is the upslope area per unit contour width, in m. The contour width is the square root of the cell area. For cells that are not 1 by 1, the results change.
 - The documentation of `flowaccumulation` and `height_above_nearest_drainage` now states that the flow accumulation and the `threshold` are areas in m², not numbers of cells. The calculation did not change.
+- `skewness_balancing` now gives the same result as removing the maxima until the values are no longer positively skewed, with equal maxima removed together as in Bartels & Wei (2010), and a skewness within rounding error of zero counted as zero. Its binary search could stop at the wrong zero crossing of the skewness when objects have several heights, classifying ground as objects. It is also faster.
+
+## Removed
+- Removed the experimental `skbr`, use `skewness_balancing(A; iterations)` instead.
 
 ## Deprecated
 - `MDG` is deprecated, use `MaximumDownwardGradient` instead.
