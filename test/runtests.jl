@@ -2,6 +2,7 @@ using Geomorphometry
 using Test
 using Aqua
 using ExplicitImports
+import Eikonal  # loads the FastSweeping extension
 
 function Geomorphometry.decompose(
     ::Type{Int},
@@ -27,12 +28,13 @@ end
         # exposes. `Base.@deprecate_binding` is the standard way to deprecate a
         # name, but it is not public either. The public-ness checks use
         # `Base.ispublic` only on Julia 1.11+, so gate them by version to avoid
-        # false positives on 1.10.
+        # false positives on 1.10. The Eikonal extension (loaded above) uses the
+        # internal `cellsize` of the package as default, like the other extensions.
         test_explicit_imports(
             Geomorphometry;
             all_explicit_imports_are_public = VERSION >= v"1.11",
             all_qualified_accesses_are_public = VERSION >= v"1.11" ?
-                                                (; ignore = (:Kernel, Symbol("@deprecate_binding"))) : false,
+                                                (; ignore = (:Kernel, Symbol("@deprecate_binding"), :cellsize)) : false,
         )
     end
     # Must run after ExplicitImports
@@ -78,6 +80,96 @@ end
         friction = [1.0 200 1 1 1; 200 1 1 4 4; 1 1 4 4 4; 1 1 3 200 200; 1 Inf 3 200 4]
         @test spread(points, initial, friction; method = Tomlin()) ==
               spread(points, initial, friction; method = Eastman())
+
+        @testset "Tomlin finalises cells in cost order" begin
+            # A cell that is already queued must get a lower priority when a lower cost is found.
+            # Eastman with enough iterations converges to the exact 8-connected result.
+            n = 25
+            varied = [1.0 + mod(3i + 7j, 5) + 0.5 * mod(i * j, 3) for i in 1:n, j in 1:n]
+            sources = zeros(n, n)
+            sources[3, 4] = 1
+            sources[20, 18] = 1
+            t = spread(sources, 0.0, varied; method = Tomlin())
+            e = spread(sources, 0.0, varied; method = Eastman(iterations = 100))
+            @test maximum(abs.(t .- e)) < 1.0e-9
+        end
+
+        @testset "FastSweeping" begin
+            FastSweeping = Geomorphometry.FastSweeping  # Eikonal exports the same name
+            n, c = 41, 21
+            source = zeros(n, n)
+            source[c, c] = 1
+            uniform = ones(n, n)
+            cs = (2.0, 2.0)
+            d = spread(source, 0.0, uniform; method = FastSweeping(), cellsize = cs)
+            # The source keeps its value and distances along the axes are exact
+            @test d[c, c] == 0
+            @test argmin(d) == CartesianIndex(c, c)
+            @test d[c + 10, c] ≈ 20
+            @test d[c - 10, c] ≈ 20
+            @test d[c, c + 10] ≈ 20
+            @test d[c, c - 10] ≈ 20
+            # Off-axis, the first-order error converges with grid refinement,
+            # unlike the error of the 8-connected Tomlin method.
+            euclid = hypot(14, 6)  # 7 and 3 cells away
+            t = spread(source, 0.0, uniform; method = Tomlin(), cellsize = cs)
+            @test abs(d[c - 7, c + 3] - euclid) < abs(t[c - 7, c + 3] - euclid)
+            fine = zeros(4n - 3, 4n - 3)
+            fine[4c - 3, 4c - 3] = 1
+            df = spread(
+                fine,
+                0.0,
+                ones(size(fine));
+                method = FastSweeping(),
+                cellsize = cs ./ 4,
+            )
+            @test isapprox(df[4c - 3 - 28, 4c - 3 + 12], euclid; rtol = 0.03)
+            # A negative cellsize (north-up GeoTIFF) gives the same distances
+            @test spread(
+                source,
+                0.0,
+                uniform;
+                method = FastSweeping(),
+                cellsize = (2.0, -2.0),
+            ) ≈ d
+            # Initial values are kept and friction scales the cost
+            d2 = spread(source, 3.0, 2 .* uniform; method = FastSweeping(), cellsize = cs)
+            @test d2[c, c] == 3
+            @test d2[c + 10, c] ≈ 3 + 40
+            # Infinite friction is impassable
+            wall = copy(uniform)
+            wall[:, c + 5] .= Inf
+            dw = spread(source, 0.0, wall; method = FastSweeping(), cellsize = cs)
+            @test all(isfinite, dw[:, c + 4])
+            @test all(isinf, dw[:, (c + 5):end])
+            # Consistent with the 8-connected Tomlin result
+            @test isapprox(d, t; rtol = 0.1)
+            # The result keeps the array type of the friction, as for Tomlin
+            ga = GeoArray(copy(uniform))
+            GeoArrays.bbox!(ga, (min_x = 0.0, min_y = 0.0, max_x = 2.0n, max_y = 2.0n))
+            g = spread(source, 0.0, ga; method = FastSweeping())
+            @test g isa GeoArray
+            @test typeof(g) == typeof(spread(source, 0.0, ga; method = Tomlin()))
+            @test g.f == ga.f
+            @test parent(g) == d
+            # Costs above `limit` are cut off at `limit`
+            @test spread(
+                source,
+                0.0,
+                uniform;
+                method = FastSweeping(),
+                cellsize = cs,
+                limit = 10.0,
+            ) == min.(d, 10.0)
+            # Eikonal.jl has a single grid spacing, so non-square cells are rejected
+            @test_throws ArgumentError spread(
+                source,
+                0.0,
+                uniform;
+                method = FastSweeping(),
+                cellsize = (2.0, 5.0),
+            )
+        end
     end
     @testset "terrain" begin
         A = rand(25, 25)
@@ -729,4 +821,5 @@ end
         @test Geomorphometry.cellsize(nocrs) == (0.5, 0.5)
         @test first(flowaccumulation(nocrs)) isa Raster
     end
+    include("relative_elevation.jl")
 end

@@ -531,3 +531,38 @@ heatmap(espread, colormap=:dense)
 ```
 
 :::
+
+## Relative elevation
+A relative elevation model (REM) gives the height of each cell above the drainage network.
+[`relative_elevation`](@ref) takes a `method`, which itself takes the method structs used
+elsewhere in the package: the flow directions ([`D8`](@ref), [`DInf`](@ref), [`FD8`](@ref)) of
+[`flowaccumulation`](@ref) or the spread methods ([`Tomlin`](@ref), [`Eastman`](@ref),
+[`FastSweeping`](@ref)) of [`spread`](@ref). The drainage network is derived from a `threshold`
+on the upslope area (in m²), or given as a boolean mask.
+
+- [`HAND`](@ref) follows the flow directions to the drainage. With multiple flow directions,
+  [`FlowWeighted`](@ref), [`Minimum`](@ref) or [`Maximum`](@ref) combine the heights reached.
+- [`Spread`](@ref) is the friction distance from the drainage, with the slope as friction, so
+  along the steepest ascent it equals the height climbed. Paths do not cross the divides between
+  catchments.
+
+A relative elevation method can also be called as a function, such as `HAND()(dtm)`; the flow
+direction and spread method structs cannot.
+
+:::tabs
+
+== HAND
+```@example plots
+hand = relative_elevation(dtm; method = HAND(method = FD8(), threshold = 1e5))
+hand[mask] .= NaN32  # ignore nodata areas for plotting
+heatmap(hand, colormap = :deep, colorrange = (0, 250))
+```
+
+== Spread
+```@example plots
+srem = relative_elevation(dtm; method = Spread(threshold = 1e5))
+srem[mask] .= NaN32  # ignore nodata areas for plotting
+heatmap(srem, colormap = :deep, colorrange = (0, 250))
+```
+
+:::

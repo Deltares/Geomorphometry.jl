@@ -79,7 +79,8 @@ function spread!(pq, mask, result, friction, zone, distances)
         if nr < result[i]  # cells where new distance is lower
             result[i] = nr
             zone[i] = zone[I]
-            haskey(pq, Tuple(i)) || enqueue!(pq, Tuple(i), result[i])
+            # Also lowers the priority of a cell that is already queued
+            enqueue!(pq, Tuple(i), nr)
         end
     end
 end
@@ -219,6 +220,8 @@ end
 Friction-distance [`spread`](@ref) method using an iterative fast sweeping scheme, as
 described by [Zhao (2005)](@cite zhaoFastSweepingMethod2005). Sweeps the grid in
 alternating directions until the result converges within `eps` or `iterations` is reached.
+Requires `import Eikonal` and square cells. With `using Eikonal`, `FastSweeping` is
+ambiguous, as Eikonal exports the same name.
 """
 Base.@kwdef struct FastSweeping <: SpreadMethod
     eps::Float64 = 1e-6

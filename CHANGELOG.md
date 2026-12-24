@@ -6,10 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ## Added
 - Added `geomorphon` to classify each cell of a DEM into one of ten `Landform` classes.
+- Added `relative_elevation` with the methods `HAND` and `Spread`, built from the existing flow direction (`D8`, `DInf`, `FD8`) and spread (`Tomlin`, `Eastman`, `FastSweeping`) methods. `HAND` combines multiple flow directions with `FlowWeighted`, `Minimum` or `Maximum`. It differs from `height_above_nearest_drainage`: cells whose flow leaves the grid without reaching drainage are `NaN` instead of 0, the default `threshold` is 1e6 m² instead of 100 m², and multiple flow directions are combined with `FlowWeighted` by default instead of by their minimum. `Spread` uses the slope of the filled DEM as friction and does not cross the divides between catchments.
 
 ## Fixed
 - `topographic_wetness_index`, `stream_power_index` and `drainage_potential` now use the specific catchment area instead of the flow accumulation. The specific catchment area is the upslope area per unit contour width, in m. The contour width is the square root of the cell area. For cells that are not 1 by 1, the results change.
 - The documentation of `flowaccumulation` and `height_above_nearest_drainage` now states that the flow accumulation and the `threshold` are areas in m², not numbers of cells. The calculation did not change.
+- `spread` with `method = FastSweeping()` (Eikonal extension) now uses the `cellsize`. Before, it assumed cells of 1 by 1 and returned results shifted by one cell. It now raises an `ArgumentError` for cells that are not square, because Eikonal.jl uses a single grid spacing. It now also honours `limit`. The result keeps the array type of `friction` (for example a `GeoArray`), now with a floating-point element type.
+- `spread` with `method = Tomlin()` (the default) now lowers the cost of cells that are already queued. Before, some costs were too high.
 
 ## Deprecated
 - `MDG` is deprecated, use `MaximumDownwardGradient` instead.
