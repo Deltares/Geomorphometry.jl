@@ -63,10 +63,100 @@ end
     @testset "pssm" begin
         B = pssm(rand(25, 25))
     end
-    @testset "skb" begin
-        B = skewness_balancing(rand(25, 25))
-        B = skewness_balancing(rand(25, 25); mean = 0.25)
-        B = Geomorphometry.skbr(rand(25, 25); iterations = 5)
+    @testset "skewness_balancing" begin
+        # Direct implementation of Bartels et al. (2006) for inputs without ties.
+        function skewness_balancing_brute(x)
+            skew(v) = (μ = sum(v) / length(v); sum((v .- μ) .^ 3) / length(v) / (sum((v .- μ) .^ 2) / length(v))^1.5)
+            s = sort(x)
+            i = length(s)
+            while i > 2 && skew(view(s, 1:i)) > 0
+                i -= 1
+            end
+            return i
+        end
+        # Box–Muller with low-discrepancy sequences for reproducible fixtures.
+        gauss(n, a, b) = sqrt.(-2 .* log.(mod.((1:n) .* a, 1))) .* cos.(2π .* mod.((1:n) .* b, 1))
+        g1 = gauss(500, 0.6180339887498949, 0.41421356237309515)
+        g2 = gauss(400, 0.7548776662466927, 0.5698402909980532)
+        g3 = gauss(200, 0.8191725133961645, 0.2360679774997897)
+
+        @testset "same as removing maxima one by one" begin
+            # Objects at two heights create multiple zero crossings; bisection kept 531 of 900.
+            x = vcat(g1, 3 .+ 0.5 .* g2, 20 .+ g3)
+            @test count(skewness_balancing(x)) == skewness_balancing_brute(x) == 900
+            @test skewness_balancing(x) == skewness_balancing(x; iterations = 1)
+            @test skewness_balancing(Float32.(x)) == skewness_balancing(x)
+            @test skewness_balancing(reshape(x, 50, 22)) == reshape(skewness_balancing(x), 50, 22)
+
+            @test count(skewness_balancing([1.0, 2, 3, 100])) == 3
+            for x in (exp.(g1), g1 .^ 2, exp.(2 .* g3[1:10]), vcat(g1[1:5], 10 .+ g3[1:3]), vcat(g2, 5 .+ g3))
+                @test count(skewness_balancing(x)) == skewness_balancing_brute(x)
+                y = Float32.(1000 .+ x)
+                @test count(skewness_balancing(y)) == skewness_balancing_brute(Float64.(y))
+            end
+            # Cubing these values without rescaling would overflow or underflow.
+            x = [1.0, 2, 3, 100]
+            @test skewness_balancing(ldexp.(x, 700)) == skewness_balancing(x) == skewness_balancing(ldexp.(x, -1000))
+        end
+
+        @testset "equal maxima are removed together" begin
+            x = Float64[fill(0, 20); fill(1, 30); fill(2, 10)]
+            mask = skewness_balancing(x)
+            @test count(mask) == 50  # removing one value at a time would keep one of the 2s
+            @test all(v -> allequal(mask[x .== v]), unique(x))
+            @test all(skewness_balancing([1.0, 1, 2, 2]))
+            @test all(skewness_balancing([0, 1, 1, 2, 2, 3]))
+            @test all(skewness_balancing(repeat(0.1 .* (-3:3), 1000)))
+            @test all(skewness_balancing(1.0e6 .+ 0.1 .* (-3:3)))
+            @test all(skewness_balancing(fill(3.0, 5)))
+            @test skewness_balancing([2.5]) == [true]
+            @test isempty(skewness_balancing(Float64[]))
+        end
+
+        @testset "iterations" begin
+            # A cone is positively skewed even without objects.
+            cone = [100.0 - hypot(i - 50, j - 50) for i in 1:101, j in 1:101]
+            counts = [count(skewness_balancing(cone; iterations)) for iterations in (1, 2, 5, typemax(Int))]
+            @test issorted(counts)
+            @test counts[1] < counts[end]
+            x = vcat(g1, 30 .- abs.(g2))
+            @test count(skewness_balancing(x; iterations = typemax(Int))) == count(skewness_balancing(x)) == 500
+            @test_throws ArgumentError skewness_balancing(x; iterations = 0)
+        end
+
+        @testset "known mean" begin
+            # A symmetric canopy can look like ground without a reference elevation.
+            x = vcat(10 .+ 0.3 .* g1[1:250], 22 .+ 3 .* gauss(750, 0.7548776662466927, 0.5698402909980532))
+            truth = vcat(trues(250), falses(750))
+            @test all(skewness_balancing(x))
+            @test skewness_balancing(x; mean = 10) == truth
+            @test skewness_balancing(x; mean = fill(10.0, size(x))) == truth
+
+            # Boxes on a tilted plane: no single elevation threshold separates them
+            plane = [0.5i + 0.2j for i in 1:100, j in 1:100]
+            dsm = copy(plane)
+            dsm[20:30, 20:30] .+= 10
+            dsm[60:70, 70:90] .+= 15
+            ground = dsm .== plane
+            @test skewness_balancing(dsm) != ground
+            @test skewness_balancing(dsm; iterations = typemax(Int)) != ground
+            @test skewness_balancing(dsm; mean = plane) == ground
+
+            x = vcat(g1, 3 .+ g2, 10 .+ g3)
+            @test skewness_balancing(x; mean = 0, iterations = typemax(Int)) == skewness_balancing(x; mean = 0)
+            @test skewness_balancing(x; mean = 0) != skewness_balancing(x)
+            @test !any(skewness_balancing(x; mean = -10, iterations = typemax(Int)))
+            @test all(skewness_balancing(0.1 .* (-30:30); mean = 0))
+
+            # Unsigned values and means do not wrap around
+            A = UInt16[100, 101, 102, 100, 101, 130, 99]
+            @test skewness_balancing(A; mean = 100) == Bool[1, 0, 0, 1, 0, 0, 1]
+            @test skewness_balancing(A; mean = UInt16(100)) == skewness_balancing(A; mean = 100)
+            @test skewness_balancing(A; mean = fill(UInt16(100), size(A))) == skewness_balancing(A; mean = 100)
+
+            @test_throws DimensionMismatch skewness_balancing(dsm; mean = [1.0, 2.0])
+            @test_throws ArgumentError skewness_balancing(dsm; mean = NaN)
+        end
     end
     @testset "pitremoval" begin
         B = pitremoval(rand(25, 25))
@@ -78,6 +168,9 @@ end
         friction = [1.0 200 1 1 1; 200 1 1 4 4; 1 1 4 4 4; 1 1 3 200 200; 1 Inf 3 200 4]
         @test spread(points, initial, friction; method = Tomlin()) ==
               spread(points, initial, friction; method = Eastman())
+
+        cost = spread([CartesianIndex(2, 3)], zeros(2, 3), ones(2, 3); method = Tomlin())
+        @test cost ≈ [1 + sqrt(2) sqrt(2) 1; 2 1 0]
     end
     @testset "terrain" begin
         A = rand(25, 25)
@@ -609,6 +702,11 @@ end
         mask = skewness_balancing(B)
         @test size(mask) == size(B)
         @test mask isa BitMatrix
+        @test !mask[5, 5] && !mask[6, 6] && !mask[7, 7]
+        μ = fill(0.5, size(B))
+        μ[1, 1] = NaN
+        @test !skewness_balancing(B; mean = μ)[1, 1]
+        @test !any(skewness_balancing([NaN, Inf, -Inf]))
     end
     @testset "geomorphon" begin
         cone(f) = [100.0 + f * hypot(i - 6, j - 6) for i in 1:11, j in 1:11]

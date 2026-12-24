@@ -45,9 +45,10 @@ function spread(
     mask = falses(size(friction))
 
     II = CartesianIndices(size(friction))
+    linear = LinearIndices(mask)
     pq = FastPriorityQueue{eltype(friction)}(size(friction)...)
     for I in II[locations]
-        enqueue!(pq, Tuple(I), result[I])
+        enqueue!(pq, linear[I], result[I])
         mask[I] = true
     end
 
@@ -66,8 +67,8 @@ function spread(
 end
 
 function spread!(pq, mask, result, friction, zone, distances)
-    I = CartesianIndices(pq.index)[dequeue!(pq)]
-    # I = dequeue!(pq)
+    linear = LinearIndices(mask)
+    I = CartesianIndices(mask)[dequeue!(pq)]
     mask[I] = true
     patch = (I - Δ):(I + Δ)
 
@@ -79,7 +80,8 @@ function spread!(pq, mask, result, friction, zone, distances)
         if nr < result[i]  # cells where new distance is lower
             result[i] = nr
             zone[i] = zone[I]
-            haskey(pq, Tuple(i)) || enqueue!(pq, Tuple(i), result[i])
+            key = linear[i]
+            haskey(pq, key) || enqueue!(pq, key, result[i])
         end
     end
 end
