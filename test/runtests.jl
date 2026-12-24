@@ -168,6 +168,9 @@ end
         friction = [1.0 200 1 1 1; 200 1 1 4 4; 1 1 4 4 4; 1 1 3 200 200; 1 Inf 3 200 4]
         @test spread(points, initial, friction; method = Tomlin()) ==
               spread(points, initial, friction; method = Eastman())
+
+        cost = spread([CartesianIndex(2, 3)], zeros(2, 3), ones(2, 3); method = Tomlin())
+        @test cost ≈ [1 + sqrt(2) sqrt(2) 1; 2 1 0]
     end
     @testset "terrain" begin
         A = rand(25, 25)
